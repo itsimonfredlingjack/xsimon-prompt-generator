@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useState } from "react";
 import { User, Session } from "@supabase/supabase-js";
 import { supabase } from "@/integrations/supabase/client";
 import type { Tables } from "@/integrations/supabase/types";
+import { isDesktop } from "@/lib/platform";
 
 type Profile = Tables<"profiles">;
 
@@ -65,7 +66,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       password,
       options: {
         data: { full_name: fullName },
-        emailRedirectTo: window.location.origin,
+        // On desktop, window.location.origin is http://tauri.localhost (not a
+        // routable URL), so prefer a configured public site URL. If none is set,
+        // omit emailRedirectTo and let Supabase fall back to the dashboard Site URL.
+        emailRedirectTo:
+          import.meta.env.VITE_PUBLIC_SITE_URL ||
+          (isDesktop() ? undefined : window.location.origin),
       },
     });
     if (error) throw error;
