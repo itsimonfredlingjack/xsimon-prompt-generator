@@ -3,7 +3,7 @@ import { z } from "npm:zod@4";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-storage-watch-secret",
 };
 
 // Accepts either a manual fire payload or a Supabase Storage webhook payload.
@@ -14,9 +14,20 @@ const ManualSchema = z.object({
   testMode: z.boolean().optional(),
 });
 
-Deno.serve(async (req) => {
+Deno.serve({ port: Number(Deno.env.get("PORT") ?? 8000) }, async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   try {
+    const watchSecret = Deno.env.get("STORAGE_WATCH_SECRET");
+    if (watchSecret) {
+      const provided = req.headers.get("X-Storage-Watch-Secret");
+      if (provided !== watchSecret) {
+        return new Response(JSON.stringify({ error: "Unauthorized" }), {
+          status: 401,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+    }
+
     const body = await req.json().catch(() => ({}));
 
     // Normalize Supabase Storage webhook shape if present

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ShieldAlert, AlertTriangle, Check, X, ChevronDown, ChevronRight } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
+import { functionsUrl } from "@/lib/functions";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 import { getToolIcon } from "./tool-icons";
@@ -33,7 +34,7 @@ export function DangerApprovalCard({
     try {
       const { data: { session } } = await supabase.auth.getSession();
       const res = await fetch(
-        `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/tool-approval`,
+        functionsUrl("tool-approval"),
         {
           method: "POST",
           headers: {

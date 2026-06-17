@@ -9,6 +9,8 @@ export type McpServerConfig = {
   name: string;
   url: string;
   bearer_token?: string | null;
+  /** Optional MCP gateway profile, sent as the X-MCP-Profile header (e.g. "admin"). */
+  profile?: string | null;
 };
 
 export type McpToolInfo = { name: string; description?: string; inputSchema?: any };
@@ -27,6 +29,7 @@ async function rpc(server: McpServerConfig, method: string, params: any, id: num
       "Content-Type": "application/json",
       Accept: "application/json, text/event-stream",
       ...(server.bearer_token ? { Authorization: `Bearer ${server.bearer_token}` } : {}),
+      ...(server.profile ? { "X-MCP-Profile": server.profile } : {}),
     },
     body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
   });

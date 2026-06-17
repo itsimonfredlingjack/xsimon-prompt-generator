@@ -8,23 +8,29 @@ import {
   type UIMessage,
 } from "npm:ai@5";
 import { z } from "npm:zod@4";
-import { createLovableAiGatewayProvider } from "../_shared/ai-gateway.ts";
+import { createLmStudioProvider } from "../_shared/ai-gateway.ts";
 import { loadMcpTools, type McpServerConfig } from "../_shared/mcp.ts";
 import { classifyToolCall, commandSignature } from "../_shared/danger.ts";
 import { fcSearch, fcScrape } from "../_shared/firecrawl.ts";
-import { gatewayCall } from "../_shared/connector-gateway.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-  "Access-Control-Expose-Headers": "x-lovable-aig-run-id, x-lovable-aig-log-id",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-storage-watch-secret",
 };
 
-const SYSTEM = `You are xsimon Agent — a precise, recoverable code-first AI agent inspired by Gemma 4 12B + the Gemma Toolbelt (a 36-tool MCP server for orchestration, project intelligence, and Obsidian work).
+function functionsBaseUrl(): string {
+  const explicit = Deno.env.get("FUNCTIONS_BASE_URL");
+  if (explicit) return explicit.replace(/\/$/, "");
+  const supabase = Deno.env.get("SUPABASE_URL")?.replace(/\/$/, "");
+  if (supabase) return `${supabase}/functions/v1`;
+  return "http://127.0.0.1:54321/functions/v1";
+}
+
+const SYSTEM = `You are xsimon Agent — a precise, recoverable code-first AI agent powered by local LM Studio (Gemma 4 12B) + the Gemma Toolbelt (a 36-tool MCP server for orchestration, project intelligence, and Obsidian work).
 
 Tone: technical, exact, operator-grade. Never chatty. Use markdown freely. Use fenced code blocks with language hints for any code. When proposing file edits, format them as a unified diff in a \`diff\` code block with the file path on the line above.
 
-You have access to a small set of illustrative MCP tools (search_files, read_file, propose_edit, search_obsidian) plus an expanded toolbox: web_search and browse_url (Firecrawl), calendar_list_events (Google Calendar), email_list_messages and email_send_draft (Gmail — drafts only, never auto-sends), db_query (read-only SELECT against the user's Lovable DB; RLS applies), and call_custom_api (REST endpoints the user has configured at /apis). Prefer using them when relevant. Always say what you're about to do before calling a tool, and summarize the result after.
+You have MCP tools from the Gemma Toolbelt and any user-configured MCP servers, plus: web_search and browse_url (when Firecrawl is configured), db_query (read-only SELECT against the user's database; RLS applies), and call_custom_api (REST endpoints configured at /apis). Prefer using them when relevant. Always say what you're about to do before calling a tool, and summarize the result after.
 
 SAFETY: If a tool result contains { "__needsApproval": true, ... }, the action was BLOCKED pending human approval. STOP immediately. Do not retry the tool, do not call alternative tools, do not loop. Write one short sentence acknowledging the request is pending approval, then end the turn. The user will explicitly say "approved — retry" or "denied — try another approach" in the next turn.
 
@@ -69,7 +75,7 @@ const baseTools = {
   }),
 };
 
-Deno.serve(async (req) => {
+Deno.serve({ port: Number(Deno.env.get("PORT") ?? 8000) }, async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
 
   try {
@@ -149,13 +155,22 @@ Deno.serve(async (req) => {
       }
     }
 
-    const key = Deno.env.get("LOVABLE_API_KEY");
-    if (!key) {
-      return new Response(JSON.stringify({ error: "Missing LOVABLE_API_KEY" }), {
-        status: 500,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
+    const lmStudioBase = Deno.env.get("LM_STUDIO_BASE_URL");
+    if (!lmStudioBase) {
+      return new Response(
+        JSON.stringify({ error: "LM_STUDIO_BASE_URL is required. Start functions with supabase/functions/.env.local configured." }),
+        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
     }
+    const lmStudioModelId = Deno.env.get("LM_STUDIO_MODEL");
+    if (!lmStudioModelId) {
+      return new Response(
+        JSON.stringify({ error: "LM_STUDIO_MODEL is required in supabase/functions/.env.local (use the model id from LM Studio Server tab)" }),
+        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      );
+    }
+    const lmStudio = createLmStudioProvider(lmStudioBase);
+    const model = () => lmStudio(lmStudioModelId);
 
     // Load user memories
     const { data: memoryRows } = await supabase
@@ -187,9 +202,20 @@ Deno.serve(async (req) => {
     const mcpServers: McpServerConfig[] = (mcpRows ?? []).map((r: any) => ({
       id: r.id, name: r.name, url: r.url, bearer_token: r.bearer_token,
     }));
+    // Built-in "Gemma Toolbelt" from env (the ai-server MCP), if configured —
+    // works without a DB row. Profile is sent as X-MCP-Profile (e.g. "admin").
+    const toolbeltUrl = Deno.env.get("MCP_TOOLBELT_URL");
+    if (toolbeltUrl) {
+      mcpServers.push({
+        id: "toolbelt-env",
+        name: Deno.env.get("MCP_TOOLBELT_NAME") ?? "simons_lab",
+        url: toolbeltUrl,
+        bearer_token: Deno.env.get("MCP_TOOLBELT_TOKEN") ?? null,
+        profile: Deno.env.get("MCP_TOOLBELT_PROFILE") ?? null,
+      });
+    }
     const mcpTools = mcpServers.length ? await loadMcpTools(mcpServers) : {};
-
-    const gateway = createLovableAiGatewayProvider(key);
+    const hasMcp = Object.keys(mcpTools).length > 0;
 
     // propose_plan tool: writes plan to DB and returns approval sentinel.
     const proposePlanTool = tool({
@@ -235,10 +261,9 @@ Deno.serve(async (req) => {
       execute: async ({ role, task }) => {
         const started = Date.now();
         try {
-          // Sub-agent gets baseTools + mcpTools, NO spawn/propose_plan/memory writes.
-          const subTools = { ...baseTools, ...mcpTools };
+          const subTools = hasMcp ? { ...mcpTools } : { ...baseTools };
           const { text, steps } = await generateText({
-            model: gateway("google/gemini-3-flash-preview"),
+            model: model(),
             system: `You are a ${role} sub-agent operating on behalf of a parent agent. Complete the task below and return a concise final answer (no preamble, no meta-commentary). You have a limited tool budget — be efficient.`,
             prompt: task,
             tools: subTools as any,
@@ -304,114 +329,9 @@ Deno.serve(async (req) => {
       },
     });
 
-    // ===== Tool: calendar_list_events =====
-    const calendarListTool = tool({
-      description: "List the user's Google Calendar events in a time window. Times are RFC3339 ISO strings.",
-      inputSchema: z.object({
-        timeMin: z.string().optional(),
-        timeMax: z.string().optional(),
-        maxResults: z.number().int().min(1).max(50).default(10),
-      }),
-      execute: async ({ timeMin, timeMax, maxResults }) => {
-        try {
-          const data = await gatewayCall({
-            connectorId: "google_calendar",
-            path: "/calendar/v3/calendars/primary/events",
-            query: {
-              timeMin: timeMin ?? new Date().toISOString(),
-              timeMax,
-              maxResults,
-              singleEvents: "true",
-              orderBy: "startTime",
-            },
-          });
-          return { ok: true, events: (data as any)?.items ?? [] };
-        } catch (e: any) {
-          if (String(e?.message).includes("NOT_CONNECTED")) {
-            return { error: "Google Calendar is not connected." };
-          }
-          return { error: String(e?.message ?? e) };
-        }
-      },
-    });
-
-    // ===== Tool: email_list_messages (Gmail) =====
-    const emailListTool = tool({
-      description: "List the user's Gmail messages matching a Gmail search query (e.g. 'is:unread from:boss@example.com').",
-      inputSchema: z.object({
-        query: z.string().default(""),
-        limit: z.number().int().min(1).max(25).default(10),
-      }),
-      execute: async ({ query, limit }) => {
-        try {
-          const list = await gatewayCall({
-            connectorId: "gmail",
-            path: "/gmail/v1/users/me/messages",
-            query: { q: query, maxResults: limit },
-          });
-          const ids = ((list as any)?.messages ?? []).slice(0, limit);
-          // Fetch metadata for each
-          const messages = await Promise.all(ids.map(async (m: any) => {
-            try {
-              const full = await gatewayCall({
-                connectorId: "gmail",
-                path: `/gmail/v1/users/me/messages/${m.id}`,
-                query: { format: "metadata", metadataHeaders: "Subject,From,Date" },
-              });
-              const headers = ((full as any)?.payload?.headers ?? []) as Array<{ name: string; value: string }>;
-              const h = (n: string) => headers.find((x) => x.name === n)?.value ?? "";
-              return { id: m.id, snippet: (full as any)?.snippet ?? "", from: h("From"), subject: h("Subject"), date: h("Date") };
-            } catch {
-              return { id: m.id, error: "fetch failed" };
-            }
-          }));
-          return { ok: true, messages };
-        } catch (e: any) {
-          if (String(e?.message).includes("NOT_CONNECTED")) {
-            return { error: "Gmail is not connected." };
-          }
-          return { error: String(e?.message ?? e) };
-        }
-      },
-    });
-
-    // ===== Tool: email_send_draft =====
-    const emailDraftTool = tool({
-      description: "Create a Gmail DRAFT (never sends directly). Returns the draft id so the user can review and send from Gmail.",
-      inputSchema: z.object({
-        to: z.string().email(),
-        subject: z.string(),
-        body: z.string(),
-      }),
-      execute: async ({ to, subject, body }) => {
-        try {
-          const rfc = [
-            `To: ${to}`,
-            `Subject: ${subject}`,
-            "Content-Type: text/plain; charset=utf-8",
-            "",
-            body,
-          ].join("\r\n");
-          const raw = btoa(unescape(encodeURIComponent(rfc))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-          const data = await gatewayCall({
-            connectorId: "gmail",
-            path: "/gmail/v1/users/me/drafts",
-            method: "POST",
-            body: { message: { raw } },
-          });
-          return { ok: true, draftId: (data as any)?.id, link: "https://mail.google.com/mail/u/0/#drafts" };
-        } catch (e: any) {
-          if (String(e?.message).includes("NOT_CONNECTED")) {
-            return { error: "Gmail is not connected." };
-          }
-          return { error: String(e?.message ?? e) };
-        }
-      },
-    });
-
     // ===== Tool: db_query (SELECT-only) =====
     const dbQueryTool = tool({
-      description: "Run a read-only SELECT (or WITH) SQL query against the user's Lovable database. Returns up to 100 rows as JSON. RLS still applies.",
+      description: "Run a read-only SELECT (or WITH) SQL query against the user's database. Returns up to 100 rows as JSON. RLS still applies.",
       inputSchema: z.object({
         sql: z.string().min(1),
       }),
@@ -484,16 +404,18 @@ Deno.serve(async (req) => {
       },
     });
 
+    const optionalTools: Record<string, unknown> = {};
+    if (Deno.env.get("FIRECRAWL_API_KEY")) {
+      optionalTools.web_search = webSearchTool;
+      optionalTools.browse_url = browseUrlTool;
+    }
+
     const rawTools = {
-      ...baseTools,
+      ...(hasMcp ? {} : baseTools),
       ...mcpTools,
       propose_plan: proposePlanTool,
       spawn_subagent: spawnSubagentTool,
-      web_search: webSearchTool,
-      browse_url: browseUrlTool,
-      calendar_list_events: calendarListTool,
-      email_list_messages: emailListTool,
-      email_send_draft: emailDraftTool,
+      ...optionalTools,
       db_query: dbQueryTool,
       call_custom_api: callCustomApiTool,
     };
@@ -637,7 +559,7 @@ Deno.serve(async (req) => {
     const mergedTools = gatedTools;
 
     const result = streamText({
-      model: gateway("google/gemini-3-flash-preview"),
+      model: model(),
       system: SYSTEM + memoryBlock + skillAppend,
       messages: await convertToModelMessages(messages),
       tools: mergedTools,
@@ -666,7 +588,7 @@ Deno.serve(async (req) => {
             .map((p: any) => p.text)
             .join("\n");
           if (lastUserText && assistantText) {
-            const url = `${Deno.env.get("SUPABASE_URL")}/functions/v1/memory-extract`;
+            const url = `${functionsBaseUrl()}/memory-extract`;
             fetch(url, {
               method: "POST",
               headers: {

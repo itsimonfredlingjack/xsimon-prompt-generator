@@ -5,6 +5,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
+import { functionsUrl } from "@/lib/functions";
 
 type Watcher = {
   id: string;
@@ -79,13 +80,17 @@ export default function Watchers() {
 
   const testFire = async (w: Watcher) => {
     const { data: { session } } = await supabase.auth.getSession();
-    const res = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/storage-watch`, {
+    const watchHeaders: Record<string, string> = {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${session?.access_token ?? ""}`,
+      apikey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
+    };
+    const watchSecret = import.meta.env.VITE_STORAGE_WATCH_SECRET;
+    if (watchSecret) watchHeaders["X-Storage-Watch-Secret"] = watchSecret;
+
+    const res = await fetch(functionsUrl("storage-watch"), {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${session?.access_token ?? ""}`,
-        apikey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
-      },
+      headers: watchHeaders,
       body: JSON.stringify({
         bucket: w.bucket,
         path: `${w.path_prefix || ""}example.txt`,

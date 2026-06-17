@@ -4,7 +4,8 @@ import { DefaultChatTransport, type UIMessage } from "ai";
 import { useNavigate, useParams } from "react-router-dom";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { ArrowUp, Plus, Paperclip, Settings, Share2, Square, Loader2, Wrench, ChevronDown, ChevronRight, Library, Mic, X, ShieldAlert, Brain, FolderOpen, Network } from "lucide-react";
+import { ArrowUp, Plus, Paperclip, Settings, Share2, Square, Loader2, Wrench, ChevronDown, ChevronRight, Library, Mic, X, ShieldAlert, Brain, FolderOpen, Network, LayoutDashboard } from "lucide-react";
+import { functionsUrl } from "@/lib/functions";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
@@ -101,7 +102,7 @@ export default function Chat() {
 
   const transport = useMemo(() => {
     return new DefaultChatTransport({
-      api: `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/chat`,
+      api: functionsUrl("chat"),
       headers: () => ({
         Authorization: `Bearer ${accessToken ?? ""}`,
         apikey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
@@ -345,6 +346,22 @@ export default function Chat() {
             <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">T&amp;S</span>
           </button>
           <button
+            onClick={() => navigate("/dashboard")}
+            className="w-full flex items-center gap-2 px-3 py-2 text-xs text-zinc-300 hover:text-white bg-chat-border/40 hover:bg-chat-border border border-chat-border rounded-md transition-colors"
+          >
+            <LayoutDashboard className="w-3.5 h-3.5 text-chat-accent" />
+            <span className="flex-1 text-left">Dashboard</span>
+            <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">Triage</span>
+          </button>
+          <button
+            onClick={() => navigate("/settings")}
+            className="w-full flex items-center gap-2 px-3 py-2 text-xs text-zinc-300 hover:text-white bg-chat-border/40 hover:bg-chat-border border border-chat-border rounded-md transition-colors"
+          >
+            <Settings className="w-3.5 h-3.5 text-chat-accent" />
+            <span className="flex-1 text-left">Settings</span>
+            <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500">Triage</span>
+          </button>
+          <button
             onClick={() => signOut()}
             aria-label="Sign out"
             className="w-full flex items-center gap-2 px-2 py-1.5 text-xs text-zinc-500 hover:text-white hover:bg-chat-border rounded-md transition-colors"
@@ -364,15 +381,27 @@ export default function Chat() {
           <div className="flex items-center gap-3 min-w-0">
             <span className="text-sm font-medium truncate">{currentThread?.title || "New chat"}</span>
             <span className="text-[10px] px-1.5 py-0.5 bg-chat-border border border-white/10 rounded text-zinc-500 uppercase font-mono shrink-0">
-              Gemma 4 12B
+              {import.meta.env.VITE_LM_STUDIO_MODEL || "LM Studio"}
             </span>
           </div>
           <div className="flex items-center gap-4 shrink-0">
-            <button className="text-xs text-zinc-400 hover:text-white transition-colors inline-flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                const url = `${window.location.origin}/c/${threadId}`;
+                void navigator.clipboard.writeText(url);
+                toast({ title: "Link copied", description: url });
+              }}
+              className="text-xs text-zinc-400 hover:text-white transition-colors inline-flex items-center gap-1.5"
+            >
               <Share2 className="w-3.5 h-3.5" /> Share
             </button>
             <div className="h-4 w-px bg-zinc-800" />
-            <button className="text-xs text-zinc-400 hover:text-white inline-flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => navigate("/settings")}
+              className="text-xs text-zinc-400 hover:text-white inline-flex items-center gap-1.5"
+            >
               <Settings className="w-3.5 h-3.5" /> Settings
             </button>
           </div>
@@ -429,7 +458,7 @@ export default function Chat() {
                 <button type="button" aria-label="Attach file" className="p-1.5 rounded-lg text-zinc-500 hover:bg-chat-border transition-colors" title="Attach file">
                   <Paperclip className="w-4 h-4" aria-hidden="true" />
                 </button>
-                {isMediaRecorderSupported && (
+                {isMediaRecorderSupported && import.meta.env.VITE_VOICE_ENABLED === "true" && (
                   voice.state === "recording" ? (
                     <button
                       type="button"
@@ -531,7 +560,7 @@ function EmptyState({ onPick }: { onPick: (p: string) => void }) {
       </div>
       <h1 className="text-2xl font-semibold tracking-tight mb-2">xsimon Agent</h1>
       <p className="text-sm text-zinc-500 max-w-md mb-10 leading-relaxed">
-        Local code-first AI agent on Gemma 4 12B with a 36-tool MCP server. Precise, recoverable,
+        Local code-first AI agent on LM Studio (Gemma 4 12B) with a 36-tool MCP server. Precise, recoverable,
         and built for long-running tasks.
       </p>
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 w-full max-w-2xl">

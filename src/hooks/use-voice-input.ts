@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { functionsUrl } from "@/lib/functions";
 
 type State = "idle" | "recording" | "transcribing";
 
@@ -59,7 +60,7 @@ export function useVoiceInput(opts: {
           const fd = new FormData();
           fd.append("file", blob, "audio.webm");
           const resp = await fetch(
-            `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/transcribe`,
+            functionsUrl("transcribe"),
             {
               method: "POST",
               headers: opts.getAuthHeaders(),

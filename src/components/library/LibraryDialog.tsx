@@ -11,6 +11,7 @@ import { useToast } from "@/hooks/use-toast";
 import { SKILLS_CATALOG, type CatalogSkill } from "@/lib/skills-catalog";
 import { Plus, Trash2, Loader2, CheckCircle2, XCircle, RefreshCw, Sparkles, Server, Store } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { invokeFunction } from "@/lib/functions";
 
 type Skill = {
   id: string;
@@ -280,10 +281,15 @@ function McpPanel() {
   };
 
   const test = async (s: McpServer) => {
-    const { data, error } = await supabase.functions.invoke("mcp-test", { body: { id: s.id, url: s.url } });
+    const { data: { session } } = await supabase.auth.getSession();
+    const { data, error } = await invokeFunction("mcp-test", {
+      body: { id: s.id, url: s.url },
+      headers: { Authorization: `Bearer ${session?.access_token ?? ""}` },
+    });
     if (error) { toast({ title: "Test failed", description: error.message, variant: "destructive" }); return; }
-    if (data?.ok) toast({ title: `${s.name}: ${data.tool_count} tools` });
-    else toast({ title: `${s.name} failed`, description: data?.error, variant: "destructive" });
+    const result = data as { ok?: boolean; tool_count?: number; error?: string };
+    if (result?.ok) toast({ title: `${s.name}: ${result.tool_count} tools` });
+    else toast({ title: `${s.name} failed`, description: result?.error, variant: "destructive" });
     load();
   };
 
@@ -353,12 +359,15 @@ function McpEditor({ onClose, onSaved }: { onClose: () => void; onSaved: () => v
     if (error || !inserted) { setSaving(false); toast({ title: "Save failed", description: error?.message, variant: "destructive" }); return; }
 
     // Test immediately
-    const { data } = await supabase.functions.invoke("mcp-test", {
+    const { data: { session } } = await supabase.auth.getSession();
+    const { data } = await invokeFunction("mcp-test", {
       body: { id: inserted.id, url: url.trim(), bearer_token: token.trim() || null },
+      headers: { Authorization: `Bearer ${session?.access_token ?? ""}` },
     });
     setSaving(false);
-    if (data?.ok) toast({ title: `Connected: ${data.tool_count} tools available` });
-    else toast({ title: "Saved, but test failed", description: data?.error, variant: "destructive" });
+    const result = data as { ok?: boolean; tool_count?: number; error?: string };
+    if (result?.ok) toast({ title: `Connected: ${result.tool_count} tools available` });
+    else toast({ title: "Saved, but test failed", description: result?.error, variant: "destructive" });
     onSaved();
   };
 

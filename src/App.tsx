@@ -14,6 +14,12 @@ import Audit from "./pages/Audit";
 import Memory from "./pages/Memory";
 import Watchers from "./pages/Watchers";
 import Apis from "./pages/Apis";
+import Dashboard from "./pages/Dashboard";
+import BugList from "./pages/BugList";
+import BugCreate from "./pages/BugCreate";
+import BugDetail from "./pages/BugDetail";
+import Analytics from "./pages/Analytics";
+import Settings from "./pages/Settings";
 import NotFound from "./pages/NotFound";
 
 const queryClient = new QueryClient();
@@ -35,6 +41,12 @@ const App = () => (
               <Route path="/memory" element={<ProtectedRoute><Memory /></ProtectedRoute>} />
               <Route path="/watchers" element={<ProtectedRoute><Watchers /></ProtectedRoute>} />
               <Route path="/apis" element={<ProtectedRoute><Apis /></ProtectedRoute>} />
+              <Route path="/dashboard" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
+              <Route path="/bugs" element={<ProtectedRoute><BugList /></ProtectedRoute>} />
+              <Route path="/bugs/new" element={<ProtectedRoute><BugCreate /></ProtectedRoute>} />
+              <Route path="/bugs/:id" element={<ProtectedRoute><BugDetail /></ProtectedRoute>} />
+              <Route path="/analytics" element={<ProtectedRoute><Analytics /></ProtectedRoute>} />
+              <Route path="/settings" element={<ProtectedRoute><Settings /></ProtectedRoute>} />
               <Route path="*" element={<NotFound />} />
             </Routes>
           </CommandPaletteProvider>

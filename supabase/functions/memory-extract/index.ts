@@ -1,7 +1,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2.45.0";
 import { generateText } from "npm:ai@5";
 import { z } from "npm:zod@4";
-import { createLovableAiGatewayProvider } from "../_shared/ai-gateway.ts";
+import { createLmStudioProvider } from "../_shared/ai-gateway.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -30,7 +30,7 @@ Do NOT extract:
 Reply ONLY with a JSON array of objects: [{"content": "...", "category": "preference|fact|project|recurring"}]
 If nothing durable, reply [].`;
 
-Deno.serve(async (req) => {
+Deno.serve({ port: Number(Deno.env.get("PORT") ?? 8000) }, async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   try {
     const authHeader = req.headers.get("Authorization");
@@ -59,16 +59,22 @@ Deno.serve(async (req) => {
     }
     const { threadId, userText, assistantText } = parsed.data;
 
-    const key = Deno.env.get("LOVABLE_API_KEY");
-    if (!key) {
-      return new Response(JSON.stringify({ error: "Missing LOVABLE_API_KEY" }), {
+    const lmStudioBase = Deno.env.get("LM_STUDIO_BASE_URL");
+    if (!lmStudioBase) {
+      return new Response(JSON.stringify({ error: "LM_STUDIO_BASE_URL is required" }), {
         status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
-    const gateway = createLovableAiGatewayProvider(key);
+    const lmStudioModelId = Deno.env.get("LM_STUDIO_MODEL");
+    if (!lmStudioModelId) {
+      return new Response(JSON.stringify({ error: "LM_STUDIO_MODEL is required" }), {
+        status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+    const lmStudio = createLmStudioProvider(lmStudioBase);
 
     const { text } = await generateText({
-      model: gateway("google/gemini-3-flash-preview"),
+      model: lmStudio(lmStudioModelId),
       system: EXTRACT_PROMPT,
       prompt: `USER:\n${userText.slice(0, 2000)}\n\nASSISTANT:\n${assistantText.slice(0, 2000)}`,
     });
@@ -93,12 +99,11 @@ Deno.serve(async (req) => {
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
     );
 
-    // Dedupe against existing memories (case-insensitive substring match)
     const { data: existing } = await admin
       .from("agent_memories")
       .select("content")
       .eq("user_id", user.id);
-    const existingLower = new Set((existing ?? []).map((r: any) => String(r.content).toLowerCase().trim()));
+    const existingLower = new Set((existing ?? []).map((r: { content: string }) => String(r.content).toLowerCase().trim()));
 
     const validCategories = new Set(["preference", "fact", "project", "recurring"]);
     const rows = extracted

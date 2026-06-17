@@ -11,7 +11,7 @@ const BodySchema = z.object({
   decision: z.enum(["approve", "reject"]),
 });
 
-Deno.serve(async (req) => {
+Deno.serve({ port: Number(Deno.env.get("PORT") ?? 8000) }, async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
   try {
     const authHeader = req.headers.get("Authorization");

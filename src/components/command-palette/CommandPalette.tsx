@@ -12,7 +12,7 @@ import {
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { useCommandPalette } from "@/contexts/CommandPaletteContext";
-import { Plus, Library, MessageSquare, LogOut, Sparkles, Server, Check, ShieldAlert, Brain, FolderOpen, Network } from "lucide-react";
+import { Plus, Library, MessageSquare, LogOut, Sparkles, Server, Check, ShieldAlert, Brain, FolderOpen, Network, LayoutDashboard, Bug, BarChart3, Settings } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 
 type Thread = { id: string; title: string };
@@ -125,6 +125,22 @@ export function CommandPalette() {
           <CommandItem onSelect={() => run(() => navigate("/apis"))}>
             <Network className="mr-2 h-4 w-4" />
             Custom APIs
+          </CommandItem>
+          <CommandItem onSelect={() => run(() => navigate("/dashboard"))}>
+            <LayoutDashboard className="mr-2 h-4 w-4" />
+            Dashboard
+          </CommandItem>
+          <CommandItem onSelect={() => run(() => navigate("/bugs"))}>
+            <Bug className="mr-2 h-4 w-4" />
+            All bugs
+          </CommandItem>
+          <CommandItem onSelect={() => run(() => navigate("/analytics"))}>
+            <BarChart3 className="mr-2 h-4 w-4" />
+            Analytics
+          </CommandItem>
+          <CommandItem onSelect={() => run(() => navigate("/settings"))}>
+            <Settings className="mr-2 h-4 w-4" />
+            Settings
           </CommandItem>
           <CommandItem onSelect={() => run(() => signOut())}>
             <LogOut className="mr-2 h-4 w-4" />

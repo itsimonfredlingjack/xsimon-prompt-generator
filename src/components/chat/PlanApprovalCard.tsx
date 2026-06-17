@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ClipboardList, Check, X } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
+import { functionsUrl } from "@/lib/functions";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 
@@ -33,7 +34,7 @@ export function PlanApprovalCard({
     try {
       const { data: { session } } = await supabase.auth.getSession();
       const res = await fetch(
-        `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/plan-decision`,
+        functionsUrl("plan-decision"),
         {
           method: "POST",
           headers: {

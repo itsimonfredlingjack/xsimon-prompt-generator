@@ -9,6 +9,7 @@ lerna-debug.log*
 
 node_modules
 dist
+.env
 dist-ssr
 *.local
 
@@ -26,3 +27,12 @@ dist-ssr
 # Tauri / Rust
 /src-tauri/target/
 /src-tauri/gen/
+
+# Local function secrets (service-role key, MCP admin token) — never commit
+supabase/functions/.env
+supabase/functions/.env.local
+!supabase/functions/.env.example
+!/.env.example
+
+# Supabase CLI cache
+supabase/.temp/
