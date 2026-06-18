@@ -19,9 +19,18 @@ function slugify(s: string) {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 32) || "mcp";
 }
 
+function isLocalMcpUrl(url: URL): boolean {
+  return (
+    url.protocol === "http:" &&
+    (url.hostname === "127.0.0.1" || url.hostname === "localhost")
+  );
+}
+
 async function rpc(server: McpServerConfig, method: string, params: any, id: number) {
   const u = new URL(server.url);
-  if (u.protocol !== "https:") throw new Error("MCP URL must be https");
+  if (u.protocol !== "https:" && !isLocalMcpUrl(u)) {
+    throw new Error("MCP URL must be https (or http://127.0.0.1 / localhost for local dev)");
+  }
 
   const res = await fetch(server.url, {
     method: "POST",
