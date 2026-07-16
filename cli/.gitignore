@@ -1,0 +1,36 @@
+# Virtual environments
+.venv/
+venv/
+
+# Build and packaging outputs
+dist/
+build/
+*.egg
+*.egg-info/
+*.whl
+
+# Local evaluation / release evidence (host-specific)
+.artifacts/
+
+# Test / lint caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+coverage.xml
+
+# Bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Editor / OS noise
+.DS_Store
+*.swp
+*~
+
+# Local session or workspace state if ever created under cli/
+.xsimon/
+*.session.json
+sessions/

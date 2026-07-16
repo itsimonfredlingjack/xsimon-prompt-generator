@@ -1,0 +1,130 @@
+"""list_files — bounded recursive repository listing (via Workspace only)."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+from xsimon.permissions import PermissionEngine, PermissionMode
+from xsimon.protocol import ToolCall, ToolResult, ToolStatus
+from xsimon.tools.base import ToolSpec, make_error_result, make_success_result
+from xsimon.workspace import Workspace, WorkspaceError
+
+MAX_PATHS = 200
+MAX_MODEL_CHARS = 6000
+
+SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "path": {
+            "type": "string",
+            "description": "Optional subdirectory (workspace-relative). Default: workspace root.",
+        }
+    },
+    "additionalProperties": False,
+}
+
+
+def execute(
+    args: Mapping[str, Any],
+    workspace: Workspace,
+    call: ToolCall,
+    *,
+    permissions: PermissionEngine | None = None,
+) -> ToolResult:
+    sub = args.get("path") or "."
+    target = str(sub) if sub not in (None, "") else "."
+
+    if permissions is not None:
+        decision = permissions.evaluate_read("list_files", target if target != "." else ".")
+        if decision.mode is PermissionMode.BLOCK:
+            return make_error_result(
+                call,
+                status=ToolStatus.DENIED,
+                summary=decision.safe_summary,
+                error_code=decision.reason_code,
+            )
+
+    try:
+        paths, total, truncated, skipped = workspace.iter_files(
+            under=target if target not in {".", ""} else ".",
+            max_paths=MAX_PATHS,
+        )
+    except WorkspaceError as exc:
+        if permissions is not None:
+            permissions.evaluate_read("list_files", target, denial_code=exc.code)
+        return make_error_result(
+            call,
+            status=(
+                ToolStatus.DENIED
+                if exc.code
+                in {
+                    "OUTSIDE_WORKSPACE",
+                    "ABSOLUTE_PATH_NOT_ALLOWED",
+                    "PATH_TRAVERSAL",
+                    "SENSITIVE_PATH",
+                    "IGNORED_PATH",
+                    "SYMLINK_ESCAPE",
+                }
+                else ToolStatus.INVALID
+            ),
+            summary=exc.message,
+            error_code=exc.code,
+        )
+
+    lines: list[str] = []
+    chars = 0
+    included = 0
+    for p in paths:
+        line = p + "\n"
+        if chars + len(line) > MAX_MODEL_CHARS:
+            truncated = True
+            break
+        lines.append(p)
+        chars += len(line)
+        included += 1
+
+    if included < len(paths):
+        truncated = True
+
+    payload = {
+        "paths": lines,
+        "count": included,
+        "total": total,
+        "truncated": truncated,
+        "skipped": skipped,
+    }
+    summary = f"Listed {included} of {total} files" + (" (truncated)" if truncated else "")
+    return make_success_result(
+        call,
+        summary=summary,
+        model_payload=payload,
+        truncated=truncated,
+        metadata={"total": total, "returned": included, "skipped": skipped},
+    )
+
+
+def build_spec() -> ToolSpec:
+    def _exec(args: Mapping[str, Any], workspace: Workspace) -> ToolResult:
+        raise RuntimeError("use registry.execute")
+
+    return ToolSpec(
+        name="list_files",
+        description=(
+            "List files in the workspace (or a subdirectory). "
+            "Returns workspace-relative paths, sorted, bounded to 200 entries."
+        ),
+        parameters=SCHEMA,
+        executor=_exec,
+        read_only=True,
+    )
+
+
+def run(
+    call: ToolCall,
+    args: Mapping[str, Any],
+    workspace: Workspace,
+    *,
+    permissions: PermissionEngine | None = None,
+) -> ToolResult:
+    return execute(args, workspace, call, permissions=permissions)

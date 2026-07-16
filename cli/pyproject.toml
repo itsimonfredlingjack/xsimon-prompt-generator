@@ -1,0 +1,80 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "xsimon"
+version = "0.8.1"
+description = "xsimon CLI — local llama.cpp agent with least-privilege Docker sandbox isolation (Phase 8.1)"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+authors = [{ name = "xsimon" }]
+keywords = ["llama.cpp", "agent", "cli", "local-llm"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Libraries",
+]
+dependencies = [
+    "httpx>=0.27",
+    "prompt_toolkit>=3.0.36",
+    "platformdirs>=4.0",
+    "tomli>=2.0; python_version < '3.11'",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-httpserver>=1.1",
+    "ruff>=0.6",
+    "build>=1.0",
+]
+
+[project.scripts]
+xsimon = "xsimon.cli:main"
+
+[project.urls]
+Documentation = "https://github.com/itsimonfredlingjack/xsimon-agent"
+Source = "https://github.com/itsimonfredlingjack/xsimon-agent"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/xsimon"]
+
+[tool.hatch.build.targets.wheel.sources]
+"src/xsimon" = "xsimon"
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "src/xsimon",
+    "tests",
+    "evals",
+    "README.md",
+    "SECURITY.md",
+    "THREAT_MODEL.md",
+    "THIRD_PARTY_NOTICES.md",
+    "CHANGELOG.md",
+    "RELEASE_CHECKLIST.md",
+    "pyproject.toml",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Project root is required so `import evals` works in release tests.
+pythonpath = ["src", "."]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests", "evals"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+"evals/runner.py" = ["E402"]  # sys.path bootstrap before package imports
+"evals/deterministic.py" = ["E501"]  # dense case bodies
