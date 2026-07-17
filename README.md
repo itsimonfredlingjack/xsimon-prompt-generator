@@ -1,73 +1,83 @@
-# Welcome to your Lovable project
+# xsimon
 
-## Project info
+A local AI workspace for understanding, editing, and validating software—available as a desktop app and a keyboard-first terminal experience.
 
-**URL**: https://lovable.dev/projects/REPLACE_WITH_PROJECT_ID
+| **Desktop app** | **CLI** |
+|:---|:---|
+| A visual workspace for interacting with xsimon. | A focused terminal agent powered by your local llama.cpp model. |
 
-## How can I edit this code?
+## What you can do
 
-There are several ways of editing your application.
+Whether you use the desktop app or the CLI, xsimon provides a local-first environment to:
+- Ask questions about a project and inspect files.
+- Prepare focused edits to your codebase.
+- Preview and approve changes before they are applied.
+- Run controlled validation commands safely.
+- Cancel work gracefully.
+- Save and resume sessions without losing context.
 
-**Use Lovable**
+## Quick Start
 
-Simply visit the [Lovable Project](https://lovable.dev/projects/REPLACE_WITH_PROJECT_ID) and start prompting.
+### Desktop application
 
-Changes made via Lovable will be committed automatically to this repo.
+Requires Node.js & npm.
 
-**Use your preferred IDE**
-
-If you want to work locally using your own IDE, you can clone this repo and push changes. Pushed changes will also be reflected in Lovable.
-
-The only requirement is having Node.js & npm installed - [install with nvm](https://github.com/nvm-sh/nvm#installing-and-updating)
-
-Follow these steps:
-
-```sh
-# Step 1: Clone the repository using the project's Git URL.
-git clone <YOUR_GIT_URL>
-
-# Step 2: Navigate to the project directory.
-cd <YOUR_PROJECT_NAME>
-
-# Step 3: Install the necessary dependencies.
-npm i
-
-# Step 4: Start the development server with auto-reloading and an instant preview.
+```bash
+npm install
 npm run dev
 ```
 
-**Edit a file directly in GitHub**
+### CLI
 
-- Navigate to the desired file(s).
-- Click the "Edit" button (pencil icon) at the top right of the file view.
-- Make your changes and commit the changes.
+Requires Python 3.12+ and a local `llama.cpp` server.
 
-**Use GitHub Codespaces**
+```bash
+cd cli
+python3.12 -m venv .venv
+source .venv/bin/activate
+pip install -e .
+xsimon --health
+xsimon
+```
 
-- Navigate to the main page of your repository.
-- Click on the "Code" button (green button) near the top right.
-- Select the "Codespaces" tab.
-- Click on "New codespace" to launch a new Codespace environment.
-- Edit files directly within the Codespace and commit and push your changes once you're done.
+See the [CLI README](cli/README.md) for complete installation, configuration, and usage instructions.
 
-## What technologies are used for this project?
+## Safety and Local-First Design
 
-This project is built with:
+xsimon is built with local-first security in mind. The CLI does not make arbitrary edits silently. Instead:
+- Proposed edits and commands are always shown for your approval.
+- Commands use structured arguments rather than an unrestricted shell.
+- Optional Docker sandboxing can isolate approved project commands when available.
+- You remain in control of your codebase at all times.
 
-- Vite
-- TypeScript
-- React
-- shadcn-ui
-- Tailwind CSS
+For detailed guarantees and limitations, read our security documentation:
+- [Security Model](cli/SECURITY.md)
+- [Threat Model](cli/THREAT_MODEL.md)
 
-## How can I deploy this project?
+## Project Structure
 
-Simply open [Lovable](https://lovable.dev/projects/REPLACE_WITH_PROJECT_ID) and click on Share -> Publish.
+```text
+src/         Desktop application frontend
+src-tauri/   Native desktop shell (Tauri)
+cli/         Local agentic CLI (Python)
+supabase/    Backend integration
+```
 
-## Can I connect a custom domain to my Lovable project?
+## Technical Stack
 
-Yes, you can!
+The xsimon repository consists of two main surfaces built with modern, performant technologies:
 
-To connect a domain, navigate to Project > Settings > Domains and click Connect Domain.
+- **Desktop App**: React, TypeScript, Vite, Tailwind CSS, and Tauri.
+- **CLI**: Python and llama.cpp.
 
-Read more here: [Setting up a custom domain](https://docs.lovable.dev/features/custom-domain#custom-domain)
+## Documentation
+
+- [CLI README](cli/README.md)
+- [Security](cli/SECURITY.md)
+- [Threat Model](cli/THREAT_MODEL.md)
+- [Changelog](cli/CHANGELOG.md)
+- [Release Checklist](cli/RELEASE_CHECKLIST.md)
+
+## License
+
+MIT.
