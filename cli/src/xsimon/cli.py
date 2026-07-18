@@ -40,7 +40,10 @@ from xsimon.workspace import WorkspaceSettings
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="xsimon",
-        description="xsimon — local llama.cpp agent with interactive terminal workspace",
+        description=(
+            "xsimon Signal Console — local llama.cpp agent with interactive "
+            "terminal workspace"
+        ),
     )
     parser.add_argument(
         "--version",
@@ -124,6 +127,41 @@ def build_parser() -> argparse.ArgumentParser:
         help="Terminal UI mode: auto (default), interactive, or plain.",
     )
     parser.add_argument(
+        "--theme",
+        dest="ui_theme",
+        choices=["xsimon", "system", "mono"],
+        default=None,
+        help="Signal Console theme: xsimon (default), system, or mono.",
+    )
+    parser.add_argument(
+        "--density",
+        dest="ui_density",
+        choices=["compact", "comfortable"],
+        default=None,
+        help="UI density: comfortable (default) or compact.",
+    )
+    parser.add_argument(
+        "--animations",
+        dest="animations",
+        choices=["auto", "on", "off"],
+        default=None,
+        help="UI animations: auto (default), on, or off.",
+    )
+    parser.add_argument(
+        "--alternate-screen",
+        dest="alternate_screen",
+        choices=["auto", "always", "never"],
+        default=None,
+        help="Alternate screen: auto (default), always, or never.",
+    )
+    parser.add_argument(
+        "--charset",
+        dest="charset",
+        choices=["auto", "unicode", "ascii"],
+        default=None,
+        help="Mascot/UI charset: auto (default), unicode, or ascii.",
+    )
+    parser.add_argument(
         "--sandbox",
         dest="sandbox_mode",
         choices=["auto", "required", "off"],
@@ -164,6 +202,11 @@ def _cli_overrides(args: argparse.Namespace) -> dict:
         "tool_mode": args.tool_mode,
         "sandbox_mode": getattr(args, "sandbox_mode", None),
         "sandbox_backend": getattr(args, "sandbox_backend", None),
+        "ui_theme": getattr(args, "ui_theme", None),
+        "ui_density": getattr(args, "ui_density", None),
+        "animations": getattr(args, "animations", None),
+        "alternate_screen": getattr(args, "alternate_screen", None),
+        "charset": getattr(args, "charset", None),
     }
     return {k: v for k, v in mapping.items() if v is not None}
 

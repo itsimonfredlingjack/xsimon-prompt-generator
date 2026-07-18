@@ -1,12 +1,21 @@
-"""Presentation-neutral → plain-text rendering helpers (no stored ANSI)."""
+"""Signal Console rendering helpers — plain text / style fragments (no stored ANSI)."""
 
 from __future__ import annotations
 
 import os
 import re
+import time
 from typing import Any
 
+from xsimon.ui.cells import RENDERER_VERSION, Cell, CellKind, CellStatus
 from xsimon.ui.state import ItemKind, ScrollItem, UIState
+from xsimon.ui.symbols import get_symbols
+from xsimon.ui.syntax import (
+    finalize_markdown_display,
+    highlight_diff_lines,
+    render_assistant_streaming,
+    sanitize_text,
+)
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\].*?\x07|\x1b[PX^_].*?\x1b\\")
 
@@ -38,7 +47,25 @@ def _sym(unicode: bool, fancy: str, plain: str) -> str:
 
 
 def status_line(state: UIState, *, unicode: bool = True) -> str:
-    parts = [state.status.value]
+    """Footer-oriented status summary (no cache metrics)."""
+    from xsimon.ui.state import StatusState
+
+    sym = get_symbols(unicode=unicode)
+    st = state.status
+    mark = sym.ready
+
+    if st is StatusState.AWAITING_APPROVAL:
+        mark = sym.decision
+    elif st in {StatusState.FAILED, StatusState.OFFLINE}:
+        mark = sym.failed
+    elif st is StatusState.IDLE:
+        mark = sym.ready
+    elif st is StatusState.CANCELLING:
+        mark = sym.failed
+    else:
+        mark = sym.active
+
+    parts = [f"{mark} {st.value}"]
     meta = state.status_meta
     if meta.get("round") is not None:
         mx = meta.get("max_rounds")
@@ -48,27 +75,231 @@ def status_line(state: UIState, *, unicode: bool = True) -> str:
             parts.append(f"round {meta['round']}")
     if meta.get("tools") is not None:
         parts.append(f"tools {meta['tools']}")
+    if meta.get("ctx"):
+        parts.append(str(meta["ctx"]))
     if meta.get("elapsed") is not None:
         try:
             parts.append(f"{float(meta['elapsed']):.1f}s")
         except (TypeError, ValueError):
             pass
     mode = state.mode
-    model = state.model_label or ""
-    right = " · ".join(p for p in [model, mode] if p)
+    right_parts = [mode]
+    if meta.get("sandbox"):
+        right_parts.append(str(meta["sandbox"]))
+    right = " · ".join(right_parts)
     left = " · ".join(parts)
     if right:
         return f"{left}    {right}"
     return left
 
 
+def format_footer(state: UIState, *, unicode: bool = True) -> str:
+    """Legacy footer; interactive shell prefers format_shell_footer."""
+    from xsimon.ui.shell import format_shell_footer, is_home_state
+
+    return format_shell_footer(state, unicode=unicode, home=is_home_state(state))
+
+
+def _ts(cell: Cell, *, show: bool) -> str:
+    if not show:
+        return ""
+    try:
+        return time.strftime("%H:%M", time.localtime(cell.created_at))
+    except Exception:
+        return ""
+
+
+def format_cell(
+    cell: Cell,
+    *,
+    unicode: bool = True,
+    density: str = "comfortable",
+    selected: bool = False,
+    finalize_syntax: bool = True,
+    color: bool = True,
+    show_timestamps: bool = True,
+) -> str:
+    """Render one cell to plain text (presentation only)."""
+    sym = get_symbols(unicode=unicode)
+    compact = density == "compact"
+    sel = " ›" if selected else ""
+    lines: list[str] = []
+
+    if cell.kind is CellKind.USER_TASK:
+        # Soft weight: one-line identity + indented body (no heavy three-line box)
+        ts = _ts(cell, show=show_timestamps)
+        head = "YOU"
+        if ts:
+            head += f" · {ts}"
+        head += sel
+        lines.append(head)
+        body = sanitize_text(cell.body or "")
+        for bl in body.splitlines() or [""]:
+            lines.append(f"  {bl}")
+        return "\n".join(lines)
+
+    if cell.kind is CellKind.ASSISTANT_RESPONSE:
+        body = cell.body or ""
+        if cell.status is CellStatus.ACTIVE:
+            body = render_assistant_streaming(body)
+            # Streaming: signal only — brand lockup stays in shell header
+            if body:
+                lines.append(f"{sym.active}{sel}")
+                lines.append(body)
+            else:
+                lines.append(f"{sym.active} thinking…{sel}")
+        else:
+            if finalize_syntax:
+                body = finalize_markdown_display(body, color=False)
+            body = sanitize_text(body)
+            # Subtle product voice — brand bars stay in shell header only
+            if cell.status is CellStatus.CANCELLED:
+                lines.append(f"{sym.failed} xsimon{sel}")
+            else:
+                lines.append(f"xsimon{sel}")
+            if body:
+                lines.append(body)
+            if cell.status is CellStatus.CANCELLED:
+                lines.append(f"{sym.failed} cancelled")
+        return "\n".join(lines)
+
+    if cell.kind is CellKind.TOOL_GROUP:
+        title = cell.title or "Working"
+        if cell.status is CellStatus.ACTIVE:
+            head = f"{sym.active} {title}{sel}"
+        elif cell.status is CellStatus.FAILED:
+            head = f"{sym.failed} {title}{sel}"
+        else:
+            # Completed: lead with verified + outcome when available
+            outcome = cell.summary or title
+            if cell.summary and title and cell.summary != title:
+                head = f"{sym.verified} {title}{sel}"
+            else:
+                head = f"{sym.verified} {outcome}{sel}"
+        lines.append(head)
+        if not compact:
+            lines.append(sym.rail_mid)
+        steps = cell.steps or []
+        for i, step in enumerate(steps):
+            st = step.get("status", "")
+            if st == "failed":
+                prefix = sym.failed
+            elif (
+                st == "success"
+                and i == len(steps) - 1
+                and cell.status is not CellStatus.ACTIVE
+            ):
+                prefix = sym.rail_end if not compact else sym.step
+            else:
+                prefix = sym.step
+            label = step.get("label") or step.get("tool") or ""
+            lines.append(f"{prefix} {label}")
+            if cell.expanded and step.get("summary"):
+                lines.append(f"{sym.rail_mid}   {step['summary']}")
+        if (
+            cell.summary
+            and cell.status is not CellStatus.ACTIVE
+            and cell.steps
+            and not compact
+        ):
+            # One-line outcome under rail when steps present
+            last_summary = cell.summary
+            if not any(last_summary in str(s.get("label", "")) for s in steps):
+                lines.append(f"{sym.rail_end} {last_summary}")
+        elif cell.summary and cell.status is not CellStatus.ACTIVE and not cell.steps:
+            lines.append(f"{sym.rail_end} {cell.summary}")
+        return "\n".join(lines)
+
+    if cell.kind is CellKind.EDIT_PREVIEW:
+        lines.append(f"{sym.decision} Approval required · {cell.title}{sel}")
+        detail = cell.details or cell.body or ""
+        if detail:
+            # Diff-aware text markers without relying on color alone
+            for dl in detail.splitlines():
+                if dl.startswith("+") and not dl.startswith("+++"):
+                    lines.append(f"[+] {dl[1:]}")
+                elif dl.startswith("-") and not dl.startswith("---"):
+                    lines.append(f"[-] {dl[1:]}")
+                else:
+                    lines.append(f"    {dl}")
+        return "\n".join(lines)
+
+    if cell.kind is CellKind.EDIT_RESULT:
+        mark = (
+            sym.verified
+            if cell.status is CellStatus.SUCCESS
+            else sym.failed
+        )
+        lines.append(f"{mark} {cell.title} · {cell.summary or cell.status.value}{sel}")
+        if cell.expanded and (cell.details or cell.body):
+            lines.append(cell.details or cell.body)
+        return "\n".join(lines)
+
+    if cell.kind is CellKind.COMMAND_PREVIEW:
+        lines.append(f"{sym.decision} {cell.title} · approval required{sel}")
+        if cell.details and (cell.expanded or not compact):
+            lines.append(cell.details[:4000])
+        return "\n".join(lines)
+
+    if cell.kind is CellKind.COMMAND_RUN:
+        if cell.status is CellStatus.ACTIVE:
+            mark = sym.active
+            lines.append(f"{mark} {cell.title} · running{sel}")
+            if cell.stdout:
+                out = cell.stdout
+                if len(out) > 2000:
+                    out = out[:800] + "\n…\n" + out[-800:]
+                lines.append(out.rstrip("\n"))
+            if cell.stderr:
+                err = cell.stderr
+                if len(err) > 1000:
+                    err = err[:400] + "\n…\n" + err[-400:]
+                lines.append("--- stderr ---")
+                lines.append(err.rstrip("\n"))
+        else:
+            mark = (
+                sym.verified
+                if cell.status is CellStatus.SUCCESS
+                else (sym.decision if cell.status is CellStatus.DENIED else sym.failed)
+            )
+            lines.append(f"{mark} {cell.title} · {cell.summary or cell.status.value}{sel}")
+            if cell.expanded:
+                if cell.stdout:
+                    lines.append("--- stdout ---")
+                    lines.append(cell.stdout[:8000])
+                if cell.stderr:
+                    lines.append("--- stderr ---")
+                    lines.append(cell.stderr[:4000])
+        return "\n".join(lines)
+
+    if cell.kind is CellKind.CONFIRMATION:
+        lines.append(f"{sym.decision} Approval required{sel}")
+        if cell.body or cell.details:
+            lines.append(cell.body or cell.details)
+        return "\n".join(lines)
+
+    if cell.kind is CellKind.VALIDATION_RESULT:
+        mark = sym.verified if cell.status is CellStatus.SUCCESS else sym.failed
+        return f"{mark} Validation · {cell.summary}{sel}"
+
+    if cell.kind is CellKind.ERROR:
+        return f"{sym.failed} error: {cell.body or cell.summary}{sel}"
+
+    if cell.kind is CellKind.COMPLETION:
+        return f"{sym.verified} {cell.summary or cell.body or 'done'}{sel}"
+
+    # system notice
+    return f"{sym.ready} {cell.body or cell.summary or cell.title}{sel}"
+
+
 def format_scroll_item(item: ScrollItem, *, unicode: bool = True) -> str:
+    """Legacy scroll item formatter (compatibility)."""
     if item.kind is ItemKind.USER:
-        mark = _sym(unicode, "┌ User", "[User]")
+        mark = _sym(unicode, "╭─ YOU", "[YOU]")
         return f"{mark}\n{item.body}"
     if item.kind is ItemKind.ASSISTANT:
-        mark = _sym(unicode, "◈", "*")
-        prefix = f"{mark} Assistant"
+        mark = _sym(unicode, "✓", "+")
+        prefix = f"{mark} xsimon"
         if item.status == "cancelled":
             prefix += " (cancelled)"
         return f"{prefix}\n{item.body}" if item.body else prefix
@@ -76,39 +307,46 @@ def format_scroll_item(item: ScrollItem, *, unicode: bool = True) -> str:
         if item.status == "success":
             mark = _sym(unicode, "✓", "+")
         elif item.status in {"failed", "denied"}:
-            mark = _sym(unicode, "✗", "x")
+            mark = _sym(unicode, "!", "!")
         else:
-            mark = _sym(unicode, "●", "*")
+            mark = _sym(unicode, "✦", "*")
         line = f"{mark} {item.title}"
         if item.body:
             line += f" · {item.body}"
         return line
     if item.kind is ItemKind.MUTATION:
-        mark = _sym(unicode, "◆", "#")
+        mark = _sym(unicode, "◆", ">")
         return f"{mark} {item.title} · {item.body or item.status}"
     if item.kind is ItemKind.COMMAND:
         if item.status == "success":
             mark = _sym(unicode, "✓", "+")
         elif item.status == "cancelled":
-            mark = _sym(unicode, "⊘", "!")
+            mark = _sym(unicode, "!", "!")
         elif item.status in {"failed", "denied"}:
-            mark = _sym(unicode, "✗", "x")
+            mark = _sym(unicode, "!", "!")
         else:
-            mark = _sym(unicode, "▶", ">")
+            mark = _sym(unicode, "✦", "*")
         return f"{mark} {item.title} · {item.body}"
     if item.kind is ItemKind.ERROR:
-        return f"error: {item.body or item.title}"
+        return f"! error: {item.body or item.title}"
     return item.body or item.title
 
 
 def format_live(state: UIState, *, unicode: bool = True) -> str | None:
+    if state.active_cell is not None:
+        return format_cell(
+            state.active_cell,
+            unicode=unicode,
+            density=state.density,
+            finalize_syntax=False,
+            show_timestamps=state.show_timestamps,
+        )
     live = state.live
     if live is None:
         return None
-    mark = _sym(unicode, "◈", "*")
-    lines = [f"{mark} {live.title}"]
+    sym = get_symbols(unicode=unicode)
+    lines = [f"{sym.active} {live.title}"]
     if live.body and live.kind in {"mutation", "command", "assistant"}:
-        # Cap live body for display
         body = live.body
         if len(body) > 4000:
             body = body[:2000] + "\n…\n" + body[-1500:]
@@ -126,6 +364,55 @@ def format_live(state: UIState, *, unicode: bool = True) -> str | None:
             err = err[:400] + "\n…\n" + err[-400:]
         lines.append(err.rstrip("\n"))
     return "\n".join(lines)
+
+
+def format_committed_history(
+    state: UIState,
+    *,
+    unicode: bool = True,
+    width: int = 80,
+    cache: Any | None = None,
+    theme_id: str = "xsimon",
+    color_depth: str = "16",
+    metrics: Any | None = None,
+) -> str:
+    """Render committed cells with optional cache. Active cell rendered separately."""
+    from xsimon.ui.cache import CacheKey, RenderCache
+
+    parts: list[str] = []
+    rc: RenderCache | None = cache if isinstance(cache, RenderCache) else None
+    for cell in state.committed_cells:
+        selected = state.selected_cell_id == cell.cell_id
+        key = CacheKey(
+            cell_id=cell.cell_id,
+            cell_revision=cell.revision,
+            terminal_width=width,
+            theme_id=theme_id or state.theme_id,
+            density=state.density,
+            color_depth=color_depth,
+            expanded_state=cell.expanded,
+            renderer_version=RENDERER_VERSION,
+        )
+        text = None
+        if rc is not None and not selected:
+            text = rc.get(key)
+            if text is not None and metrics is not None:
+                metrics.committed_cache_hits += 1
+            elif metrics is not None:
+                metrics.committed_cache_misses += 1
+        if text is None:
+            text = format_cell(
+                cell,
+                unicode=unicode,
+                density=state.density,
+                selected=selected,
+                finalize_syntax=True,
+                show_timestamps=state.show_timestamps,
+            )
+            if rc is not None and not selected:
+                rc.put(key, text)
+        parts.append(text)
+    return "\n\n".join(parts)
 
 
 def format_diff_view(
@@ -211,17 +498,28 @@ def format_command_view(
 
 def shortcuts_help(*, unicode: bool = True) -> str:
     return """Keyboard shortcuts:
-  Ctrl+C        cancel active model/tool/command, or exit when idle
-  Ctrl+X then H help (this text)
-  Ctrl+X then M toggle agent/chat mode (idle only)
-  Ctrl+X then D show latest mutation diff
-  Ctrl+X then U undo latest eligible mutation
-  Ctrl+X then Q quit while idle
+  Ctrl+C          cancel active model/tool/command, or exit when idle
+  Ctrl+T          open/close transcript overlay
+  Ctrl+X then H   help (this text)
+  Ctrl+X then M   toggle agent/chat mode (idle only)
+  Ctrl+X then D   show latest mutation diff
+  Ctrl+X then U   undo latest eligible mutation
+  Ctrl+X then E   expand/collapse selected cell
+  Ctrl+X then J   select next expandable cell
+  Ctrl+X then K   select previous expandable cell
+  Ctrl+X then T   open/close transcript
+  Ctrl+X then Q   quit while idle
 
 Slash commands:
-  /help   /health   /diff   /undo   /mode [agent|chat]   /quit
+  /help   /health   /status   /diff   /undo
+  /mode [agent|chat]   /theme [list|name]   /density compact|comfortable
+  /quit
 """
 
 
 def format_status_banner(state: UIState, **_extra: Any) -> str:
     return status_line(state)
+
+
+def format_diff_fragments(diff: str) -> list[tuple[str, str]]:
+    return highlight_diff_lines(diff)

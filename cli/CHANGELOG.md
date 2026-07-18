@@ -1,5 +1,72 @@
 # Changelog
 
+## 0.9.0 — xsimon Signal Console
+
+### Presentation (Phase 9)
+
+Transform the interactive terminal into a coherent **Signal Console** identity
+without changing agent semantics, tools, permissions, sandbox, or sessions.
+
+### Application shell (identity fix)
+
+Empty startup is no longer a void conversation list. Before the first user
+message the interactive UI shows a designed **home / idle workspace**:
+
+* permanent top chrome (`xsimon / WORKSPACE` · LOCAL/OFFLINE);
+* brand lockup mark `▰ ▱ ▰` with product name, version, and tagline;
+* model · runtime · hardened workspace line;
+* workspace path and optional git branch;
+* starter tasks and a short tip;
+* workspace context bar above the composer;
+* product command footer (`/ commands · Ctrl+X actions`).
+
+After the first real task the home surface collapses to a compact working
+header with the same brand mark. System notices alone do not leave home
+(no more lone `◇ ready` filling the screen).
+
+### Visual polish
+
+* LOCAL chip once (top chrome only); no double status.
+* Section labels as `WORKSPACE` / `START A TASK` / `TIP`.
+* Starters use `›` affordance — not `◇` signal grammar.
+* Soft `YOU` cells (no heavy box); assistant says `xsimon`, not brand bars.
+* Brand lockup reserved for home + working header.
+* Single separator above composer; placeholder same-row (no layout jump).
+* Human tool-group titles (`Inspecting workspace`); aligned tool verbs.
+* **Tethered Relay** mascot (Phase 9.1): approved 6×13 Unicode / 6×15 ASCII
+  silhouette on home; states idle / working / approval_required; measured
+  terminal-cell layout (wcwidth); charset `auto|unicode|ascii`
+  (`--charset`, `XSIMON_CHARSET`, `[ui] charset`); compact indicators during
+  work; presentation-only (never in sessions/events/model context).
+
+* **Signal-flow grammar** — `◇` ready · `✦` active · `├─` step · `◆` decision ·
+  `✓` verified · `!` failed (ASCII fallbacks when Unicode disabled).
+* **Cell model** — `committed_cells` + `active_cell` + composer + footer; only
+  the active cell mutates during streaming/tool/command activity.
+* **Render cache** — bounded LRU cache for committed cell fragments keyed by
+  cell revision, width, theme, density, color depth, expansion, renderer version.
+* **UI event queue** — worker threads enqueue lightweight updates; coalescing
+  (~50 ms / ~20 redraws/s) bounds fragment-driven redraws; priority path for
+  confirmations, errors, completion, and cancellation.
+* **Masthead** — two-line identity (version · LOCAL · model · runtime · workspace · mode).
+* **Tool timeline** — consecutive tools group into one expandable cell.
+* **Transcript overlay** — `Ctrl+T` / `Ctrl+X T` for full semantic history beyond
+  the live viewport bound (~1000 lines).
+* **Themes** — `xsimon` (default), `system`, `mono`; honor `NO_COLOR`.
+* **Density** — `comfortable` | `compact` via config and `/density`.
+* **Alternate screen** — `--alternate-screen auto|always|never`.
+* **Terminal title** — dynamic OSC title from semantic status (not per-token).
+* **Syntax-aware finalize** — Pygments for completed fences/diffs only; streaming
+  stays cheap plain text; control characters sanitized.
+* **Slash commands** — `/theme`, `/density`, `/status` (local only).
+* **Keyboard** — `Ctrl+X E/J/K` expand and select expandable cells.
+
+### Unchanged
+
+* Package name `xsimon`, command `xsimon`, six tools and schemas, confirmation
+  binding, sandbox, sessions (semantic only), context budgets, plain UI path,
+  release evaluation suites.
+
 ## 0.8.1 — Docker sandbox least-privilege trust boundary
 
 ### Security (PRODUCT_SECURITY_DEFECT corrections)

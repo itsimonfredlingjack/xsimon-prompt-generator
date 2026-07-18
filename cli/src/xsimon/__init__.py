@@ -1,3 +1,3 @@
 """xsimon CLI — local llama.cpp agent with optional OS command isolation."""
 
-__version__ = "0.8.1"
+__version__ = "0.9.0"
