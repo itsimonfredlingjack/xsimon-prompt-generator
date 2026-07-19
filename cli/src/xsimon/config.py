@@ -28,11 +28,15 @@ DEFAULT_TEMPERATURE = 0.0
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 120.0
 DEFAULT_MAX_RETRIES = 2
 DEFAULT_TOOL_MODE = "native_with_fallback"
+DEFAULT_TOOL_EXPOSURE = "full"
 
 USER_CONFIG_PATH = Path.home() / ".config" / "xsimon" / "config.toml"
 WORKSPACE_CONFIG_NAME = ".xsimon.toml"
 
 VALID_TOOL_MODES = frozenset({"native", "fallback", "native_with_fallback"})
+VALID_TOOL_EXPOSURE = frozenset(
+    {"full", "explore", "edit", "write", "verify", "read_only"}
+)
 
 ENV_MAP: dict[str, str] = {
     "base_url": "XSIMON_BASE_URL",
@@ -44,6 +48,7 @@ ENV_MAP: dict[str, str] = {
     "request_timeout_seconds": "XSIMON_REQUEST_TIMEOUT_SECONDS",
     "max_retries": "XSIMON_MAX_RETRIES",
     "tool_mode": "XSIMON_TOOL_MODE",
+    "tool_exposure": "XSIMON_TOOL_EXPOSURE",
     "workspace": "XSIMON_WORKSPACE",
 }
 
@@ -67,6 +72,8 @@ class ModelConfig:
     request_timeout_seconds: float = DEFAULT_REQUEST_TIMEOUT_SECONDS
     max_retries: int = DEFAULT_MAX_RETRIES
     tool_mode: str = DEFAULT_TOOL_MODE
+    # Model-facing schema filter (backend tools always registered)
+    tool_exposure: str = DEFAULT_TOOL_EXPOSURE
 
 
 @dataclass(frozen=True, slots=True)
@@ -253,7 +260,7 @@ def _coerce_model_fields(raw: Mapping[str, Any], *, source: str) -> dict[str, An
                 coerced[key] = int(value)
             elif key in {"temperature", "request_timeout_seconds"}:
                 coerced[key] = float(value)
-            elif key in {"base_url", "api_key", "model", "tool_mode"}:
+            elif key in {"base_url", "api_key", "model", "tool_mode", "tool_exposure"}:
                 if not isinstance(value, str):
                     raise TypeError(f"{key} must be a string")
                 coerced[key] = value
@@ -754,6 +761,11 @@ def load_config(
     if model.tool_mode not in VALID_TOOL_MODES:
         raise ConfigError(
             f"tool_mode must be one of {sorted(VALID_TOOL_MODES)}, got {model.tool_mode!r}"
+        )
+    if model.tool_exposure not in VALID_TOOL_EXPOSURE:
+        raise ConfigError(
+            f"tool_exposure must be one of {sorted(VALID_TOOL_EXPOSURE)}, "
+            f"got {model.tool_exposure!r}"
         )
     if ui_cfg.mode not in {"auto", "interactive", "plain"}:
         raise ConfigError(f"ui.mode invalid: {ui_cfg.mode!r}")

@@ -576,7 +576,7 @@ def test_user_cell_is_soft_weight():
     s = UIState()
     append_user_task(s, "Find the bug")
     text = format_cell(s.committed_cells[0], unicode=True)
-    assert "YOU" in text
+    assert "user  task" in text
     assert "Find the bug" in text
     assert "╭" not in text
     assert "╰" not in text

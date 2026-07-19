@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-AGENT_SYSTEM_PROMPT = """\
+from xsimon.tools.exposure import ToolExposureMode, normalize_exposure_mode, prompt_tool_list
+
+_AGENT_SYSTEM_TEMPLATE = """\
 You are xsimon, a local coding assistant for the active workspace.
 
 Rules:
@@ -19,18 +21,31 @@ Rules:
 - Denied, blocked, cancelled, timed-out, or failed actions are not success.
 - Validation claims must follow tool receipts (exit codes), not model guesses.
 - Stop once the user's task can be answered reliably.
+- Prefer narrow lookup before edits; do not rerun the same tool with the same arguments without new evidence.
 
-Registered tools: list_files, read_file, grep, edit_file, write_file, shell.
+Available tools this turn: {tool_list}.
+Do not call tools that are not listed.
 
 When using the fallback text protocol (if native tools are unavailable), emit exactly one block:
 <tool_call>
-{"name":"TOOL_NAME","arguments":{...}}
+{{"name":"TOOL_NAME","arguments":{{...}}}}
 </tool_call>
 """
 
+# Backward-compatible default (full exposure)
+AGENT_SYSTEM_PROMPT = _AGENT_SYSTEM_TEMPLATE.format(
+    tool_list=prompt_tool_list(ToolExposureMode.FULL)
+)
 
-def build_system_prompt(*, workspace_label: str | None = None) -> str:
+
+def build_system_prompt(
+    *,
+    workspace_label: str | None = None,
+    tool_exposure: str | ToolExposureMode | None = None,
+) -> str:
+    mode = normalize_exposure_mode(tool_exposure)
+    prompt = _AGENT_SYSTEM_TEMPLATE.format(tool_list=prompt_tool_list(mode))
     extra = ""
     if workspace_label:
         extra = f"\nActive workspace: {workspace_label}\n"
-    return AGENT_SYSTEM_PROMPT + extra
+    return prompt + extra

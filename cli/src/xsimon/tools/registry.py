@@ -16,6 +16,13 @@ from xsimon.tools import read_file as read_file_mod
 from xsimon.tools import shell as shell_mod
 from xsimon.tools import write_file as write_file_mod
 from xsimon.tools.base import ToolSpec, make_error_result, parse_tool_arguments
+from xsimon.tools.exposure import (
+    ToolExposureMode,
+    estimate_tools_tokens,
+    exposed_tool_names,
+    filter_openai_tools,
+    normalize_exposure_mode,
+)
 from xsimon.workspace import Workspace
 
 ALLOWED_MUTATION_TOOLS = frozenset({"edit_file", "write_file"})
@@ -153,10 +160,44 @@ class ToolRegistry:
         return self._tools.get(name)
 
     def names(self) -> tuple[str, ...]:
+        """All registered backend tool names (not filtered by exposure)."""
         return tuple(sorted(self._tools))
 
-    def openai_tools(self) -> list[dict[str, Any]]:
-        return [self._tools[n].openai_tool() for n in sorted(self._tools)]
+    def openai_tools(
+        self,
+        *,
+        exposure: str | ToolExposureMode | None = None,
+    ) -> list[dict[str, Any]]:
+        """Model-facing schemas, optionally filtered by exposure mode.
+
+        Backend registry is unchanged — only the list sent to the model shrinks.
+        """
+        all_tools = [self._tools[n].openai_tool() for n in sorted(self._tools)]
+        if exposure is None:
+            return all_tools
+        return filter_openai_tools(all_tools, exposure)
+
+    def exposed_names(
+        self,
+        exposure: str | ToolExposureMode | None = None,
+    ) -> tuple[str, ...]:
+        allowed = exposed_tool_names(exposure)
+        return tuple(n for n in sorted(self._tools) if n in allowed)
+
+    def tools_token_estimate(
+        self,
+        *,
+        exposure: str | ToolExposureMode | None = None,
+    ) -> int:
+        return estimate_tools_tokens(self.openai_tools(exposure=exposure))
+
+    def is_exposed(
+        self,
+        name: str,
+        exposure: str | ToolExposureMode | None = None,
+    ) -> bool:
+        mode = normalize_exposure_mode(exposure)
+        return name in exposed_tool_names(mode) and name in self._tools
 
     def has_forbidden_tools(self) -> bool:
         return bool(FORBIDDEN_TOOL_NAMES.intersection(self._tools))

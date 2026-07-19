@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.9.1 — 1.0 research follow-through
+
+Polish and reliability work derived from the 1.0 research pass. Default
+behavior stays compatible (`tool_exposure=full`); architecture unchanged.
+
+### Dynamic tool exposure (8K-friendly)
+
+* Model-facing schemas filter by mode: `full` (default), `explore`, `edit`,
+  `write`, `verify`, `read_only`.
+* Backend registry always keeps all six tools; only the OpenAI tool list and
+  system prompt list shrink.
+* Config: `tool_exposure` / `XSIMON_TOOL_EXPOSURE` / `--tool-exposure`.
+* Event `tools.exposure` records mode, count, and rough token estimate.
+* Hidden-but-registered tools return `tool_not_exposed` without executing.
+
+### Transcript grammar
+
+* Semantic cell labels: `user task`, `tool timeline`, `proposed edit`,
+  `proposed command`, `validation receipt`, `completion receipt`,
+  `failure receipt`.
+* Streaming assistant cells stay plain; incomplete fences do not show dangling
+  ``` markers; closed fences still style on commit.
+
+### Operator status line
+
+* Working header carries dense truth: LOCAL · model · ctx · repo · branch ·
+  approval · session state (width-adaptive).
+
+### History sanitizer
+
+* `sanitize_tool_history` repairs llama.cpp edge cases before model turns and
+  on resume: empty names, non-string arguments, orphan results, unpaired
+  calls (cancelled only — never success). Emits `session.history_sanitized`.
+
+### Metrics
+
+* `RedrawMetrics` records render / event-to-visible / input / resize samples
+  with p50/p95 summaries for CI and debugging.
+
 ## 0.9.0 — xsimon Signal Console
 
 ### Presentation (Phase 9)

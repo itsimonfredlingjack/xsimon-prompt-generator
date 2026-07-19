@@ -126,9 +126,9 @@ def format_cell(
     lines: list[str] = []
 
     if cell.kind is CellKind.USER_TASK:
-        # Soft weight: one-line identity + indented body (no heavy three-line box)
+        # Semantic label + left-indented body (operator intent anchor)
         ts = _ts(cell, show=show_timestamps)
-        head = "YOU"
+        head = "user  task"
         if ts:
             head += f" · {ts}"
         head += sel
@@ -141,18 +141,17 @@ def format_cell(
     if cell.kind is CellKind.ASSISTANT_RESPONSE:
         body = cell.body or ""
         if cell.status is CellStatus.ACTIVE:
+            # Streaming: stable plain text only — no syntax polish
             body = render_assistant_streaming(body)
-            # Streaming: signal only — brand lockup stays in shell header
             if body:
-                lines.append(f"{sym.active}{sel}")
+                lines.append(f"xsimon  streaming{sel}")
                 lines.append(body)
             else:
-                lines.append(f"{sym.active} thinking…{sel}")
+                lines.append(f"{sym.active} xsimon  thinking…{sel}")
         else:
             if finalize_syntax:
                 body = finalize_markdown_display(body, color=False)
             body = sanitize_text(body)
-            # Subtle product voice — brand bars stay in shell header only
             if cell.status is CellStatus.CANCELLED:
                 lines.append(f"{sym.failed} xsimon{sel}")
             else:
@@ -166,43 +165,52 @@ def format_cell(
     if cell.kind is CellKind.TOOL_GROUP:
         title = cell.title or "Working"
         if cell.status is CellStatus.ACTIVE:
-            head = f"{sym.active} {title}{sel}"
+            head = f"{sym.active} tool timeline · {title}{sel}"
         elif cell.status is CellStatus.FAILED:
-            head = f"{sym.failed} {title}{sel}"
+            head = f"{sym.failed} tool timeline · {title}{sel}"
         else:
-            # Completed: lead with verified + outcome when available
-            outcome = cell.summary or title
-            if cell.summary and title and cell.summary != title:
-                head = f"{sym.verified} {title}{sel}"
-            else:
-                head = f"{sym.verified} {outcome}{sel}"
+            head = f"{sym.verified} tool timeline · {title}{sel}"
         lines.append(head)
-        if not compact:
-            lines.append(sym.rail_mid)
         steps = cell.steps or []
         for i, step in enumerate(steps):
             st = step.get("status", "")
+            tool = step.get("tool") or ""
+            label = step.get("label") or tool or ""
             if st == "failed":
+                st_label = "fail"
                 prefix = sym.failed
-            elif (
-                st == "success"
-                and i == len(steps) - 1
-                and cell.status is not CellStatus.ACTIVE
-            ):
-                prefix = sym.rail_end if not compact else sym.step
+            elif st == "success":
+                st_label = "ok"
+                if (
+                    i == len(steps) - 1
+                    and cell.status is not CellStatus.ACTIVE
+                    and not compact
+                ):
+                    prefix = sym.rail_end
+                else:
+                    prefix = sym.step
+            elif st in {"running", "active", "pending"} or cell.status is CellStatus.ACTIVE:
+                st_label = "running" if st in {"running", "active"} else (st or "…")
+                prefix = sym.active if st in {"running", "active", ""} else sym.step
             else:
+                st_label = st or "·"
                 prefix = sym.step
-            label = step.get("label") or step.get("tool") or ""
-            lines.append(f"{prefix} {label}")
+            # Timeline row: status + tool/label (scannable observe → act → verify)
+            if tool and tool not in label:
+                row = f"{prefix} {tool:<10} {st_label:<7} {label}"
+            else:
+                row = f"{prefix} {label}"
+                if st_label and st_label not in label:
+                    row = f"{prefix} {st_label:<7} {label}"
+            lines.append(row)
             if cell.expanded and step.get("summary"):
-                lines.append(f"{sym.rail_mid}   {step['summary']}")
+                lines.append(f"    {step['summary']}")
         if (
             cell.summary
             and cell.status is not CellStatus.ACTIVE
             and cell.steps
             and not compact
         ):
-            # One-line outcome under rail when steps present
             last_summary = cell.summary
             if not any(last_summary in str(s.get("label", "")) for s in steps):
                 lines.append(f"{sym.rail_end} {last_summary}")
@@ -211,17 +219,23 @@ def format_cell(
         return "\n".join(lines)
 
     if cell.kind is CellKind.EDIT_PREVIEW:
-        lines.append(f"{sym.decision} Approval required · {cell.title}{sel}")
+        lines.append(f"{sym.decision} proposed edit{sel}")
+        if cell.title:
+            lines.append(f"  file        {cell.title}")
+        meta = cell.meta or {}
+        if meta.get("fingerprint"):
+            lines.append(f"  fingerprint {meta['fingerprint']}")
+        if meta.get("safety"):
+            lines.append(f"  safety      {meta['safety']}")
         detail = cell.details or cell.body or ""
         if detail:
-            # Diff-aware text markers without relying on color alone
             for dl in detail.splitlines():
                 if dl.startswith("+") and not dl.startswith("+++"):
-                    lines.append(f"[+] {dl[1:]}")
+                    lines.append(f"  [+] {dl[1:]}")
                 elif dl.startswith("-") and not dl.startswith("---"):
-                    lines.append(f"[-] {dl[1:]}")
+                    lines.append(f"  [-] {dl[1:]}")
                 else:
-                    lines.append(f"    {dl}")
+                    lines.append(f"      {dl}")
         return "\n".join(lines)
 
     if cell.kind is CellKind.EDIT_RESULT:
@@ -230,21 +244,36 @@ def format_cell(
             if cell.status is CellStatus.SUCCESS
             else sym.failed
         )
-        lines.append(f"{mark} {cell.title} · {cell.summary or cell.status.value}{sel}")
+        lines.append(
+            f"{mark} edit result · {cell.title} · {cell.summary or cell.status.value}{sel}"
+        )
         if cell.expanded and (cell.details or cell.body):
             lines.append(cell.details or cell.body)
         return "\n".join(lines)
 
     if cell.kind is CellKind.COMMAND_PREVIEW:
-        lines.append(f"{sym.decision} {cell.title} · approval required{sel}")
+        lines.append(f"{sym.decision} proposed command{sel}")
+        if cell.title:
+            lines.append(f"  title       {cell.title}")
+        meta = cell.meta or {}
+        if meta.get("argv"):
+            lines.append(f"  argv        {meta['argv']}")
+        if meta.get("cwd"):
+            lines.append(f"  cwd         {meta['cwd']}")
+        if meta.get("timeout"):
+            lines.append(f"  timeout     {meta['timeout']}")
+        if meta.get("fingerprint"):
+            lines.append(f"  fingerprint {meta['fingerprint']}")
         if cell.details and (cell.expanded or not compact):
             lines.append(cell.details[:4000])
+        elif cell.summary:
+            lines.append(f"  {cell.summary}")
         return "\n".join(lines)
 
     if cell.kind is CellKind.COMMAND_RUN:
         if cell.status is CellStatus.ACTIVE:
             mark = sym.active
-            lines.append(f"{mark} {cell.title} · running{sel}")
+            lines.append(f"{mark} command · running · {cell.title}{sel}")
             if cell.stdout:
                 out = cell.stdout
                 if len(out) > 2000:
@@ -262,7 +291,9 @@ def format_cell(
                 if cell.status is CellStatus.SUCCESS
                 else (sym.decision if cell.status is CellStatus.DENIED else sym.failed)
             )
-            lines.append(f"{mark} {cell.title} · {cell.summary or cell.status.value}{sel}")
+            lines.append(
+                f"{mark} command · {cell.summary or cell.status.value} · {cell.title}{sel}"
+            )
             if cell.expanded:
                 if cell.stdout:
                     lines.append("--- stdout ---")
@@ -273,20 +304,40 @@ def format_cell(
         return "\n".join(lines)
 
     if cell.kind is CellKind.CONFIRMATION:
-        lines.append(f"{sym.decision} Approval required{sel}")
+        lines.append(f"{sym.decision} approval{sel}")
+        meta = cell.meta or {}
+        if meta.get("fingerprint"):
+            lines.append(f"  fingerprint {meta['fingerprint']}")
         if cell.body or cell.details:
             lines.append(cell.body or cell.details)
         return "\n".join(lines)
 
     if cell.kind is CellKind.VALIDATION_RESULT:
         mark = sym.verified if cell.status is CellStatus.SUCCESS else sym.failed
-        return f"{mark} Validation · {cell.summary}{sel}"
+        lines.append(f"{mark} validation receipt{sel}")
+        if cell.summary:
+            lines.append(f"  outcome  {cell.summary}")
+        if cell.details or cell.body:
+            lines.append(f"  detail   {cell.details or cell.body}")
+        return "\n".join(lines)
 
     if cell.kind is CellKind.ERROR:
-        return f"{sym.failed} error: {cell.body or cell.summary}{sel}"
+        lines.append(f"{sym.failed} failure receipt{sel}")
+        lines.append(f"  {cell.body or cell.summary or 'error'}")
+        return "\n".join(lines)
 
     if cell.kind is CellKind.COMPLETION:
-        return f"{sym.verified} {cell.summary or cell.body or 'done'}{sel}"
+        lines.append(f"{sym.verified} completion receipt{sel}")
+        if cell.summary:
+            lines.append(f"  {cell.summary}")
+        if cell.body and cell.body != cell.summary:
+            lines.append(cell.body)
+        meta = cell.meta or {}
+        if meta.get("undo_id"):
+            lines.append(f"  undo id  {meta['undo_id']}")
+        if meta.get("files_changed") is not None:
+            lines.append(f"  files    {meta['files_changed']}")
+        return "\n".join(lines)
 
     # system notice
     return f"{sym.ready} {cell.body or cell.summary or cell.title}{sel}"

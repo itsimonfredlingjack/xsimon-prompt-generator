@@ -1,17 +1,20 @@
-# xsimon Signal Console (0.9.0)
+# xsimon Signal Console (0.9.1)
 
 Local llama.cpp agent CLI for a single operator: chat, read tools, approval-gated
 edits, controlled validation commands, sessions, context compaction, optional
 Docker sandbox isolation, and a high-performance **Signal Console** terminal UI.
 
-**Package version `0.9.0` is a presentation release.** Agent tools, schemas,
-permissions, sandbox, and session contracts are unchanged from 0.8.x.
+**Package version `0.9.1`** keeps the 0.9 Signal Console identity and adds
+optional model-facing tool exposure modes, clearer transcript labels, operator
+status truth, streaming markdown stability, and tool-history sanitization.
+Default `tool_exposure=full` preserves previous tool visibility.
 
 ## Features
 
 * **Signal Console** interactive workspace (`--ui auto|interactive|plain`)
 * signal-flow grammar: ready · active · step · decision · verified · failed
 * tools: `list_files`, `read_file`, `grep`, `edit_file`, `write_file`, `shell`
+* **tool exposure modes** for 8K budgets: `--tool-exposure full|explore|edit|write|verify|read_only`
 * `shell` is **structured argv**, `shell=False` — not an OS shell
 * workspace confinement and sensitive-path blocks
 * mutation and command confirmation (no production `--yes`)
@@ -105,6 +108,7 @@ Default endpoint: `http://localhost:8000/v1`
 ```toml
 [model]
 tool_mode = "native_with_fallback"
+tool_exposure = "full"  # full | explore | edit | write | verify | read_only
 context_window = 8192
 max_output_tokens = 768
 

@@ -209,6 +209,7 @@ def _run_interactive(
             client,
             workspace,
             tool_mode=client.config.model.tool_mode,
+            tool_exposure=getattr(client.config.model, "tool_exposure", "full"),
             interactive=True,
         )
         ctrl = _ensure_session(workspace)
@@ -219,7 +220,12 @@ def _run_interactive(
             history = [
                 {
                     "role": "system",
-                    "content": build_system_prompt(workspace_label=str(workspace.root)),
+                    "content": build_system_prompt(
+                        workspace_label=str(workspace.root),
+                        tool_exposure=getattr(
+                            client.config.model, "tool_exposure", "full"
+                        ),
+                    ),
                 }
             ]
         from xsimon.session_runtime import bind_agent_context
@@ -449,6 +455,7 @@ def _run_plain_loop(
             client,
             workspace,
             tool_mode=client.config.model.tool_mode,
+            tool_exposure=getattr(client.config.model, "tool_exposure", "full"),
             interactive=True,
             confirm_input=read if not hasattr(presentation, "request_confirmation") else None,
             presentation=presentation,
@@ -461,7 +468,12 @@ def _run_plain_loop(
             history = hist if hist else [
                 {
                     "role": "system",
-                    "content": build_system_prompt(workspace_label=str(workspace.root)),
+                    "content": build_system_prompt(
+                        workspace_label=str(workspace.root),
+                        tool_exposure=getattr(
+                            client.config.model, "tool_exposure", "full"
+                        ),
+                    ),
                 }
             ]
             from xsimon.session_runtime import bind_agent_context
@@ -475,7 +487,12 @@ def _run_plain_loop(
             history = [
                 {
                     "role": "system",
-                    "content": build_system_prompt(workspace_label=str(workspace.root)),
+                    "content": build_system_prompt(
+                        workspace_label=str(workspace.root),
+                        tool_exposure=getattr(
+                            client.config.model, "tool_exposure", "full"
+                        ),
+                    ),
                 }
             ]
             from xsimon.context import ContextBudget
@@ -735,7 +752,9 @@ def _handle_slash(
         try:
             tools = None
             if agent is not None and agent_enabled_box[0]:
-                tools = agent.registry.openai_tools()
+                tools = agent.registry.openai_tools(
+                    exposure=getattr(agent, "tool_exposure", None)
+                )
             stats = session_box[0].compact(tools=tools)
             ui.show_info(
                 f"Compacted working context: tier={stats['tier']} "

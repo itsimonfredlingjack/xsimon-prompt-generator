@@ -360,10 +360,155 @@ def repair_cancelled_unpaired(
     return out
 
 
+def sanitize_tool_history(
+    messages: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Quarantine malformed tool envelopes so resume cannot wedge the agent.
+
+    Preserves raw evidence in tool result content when inventing cancelled
+    outcomes. Never invents success. Returns (messages, notes).
+    """
+    notes: list[str] = []
+    out: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    pending: dict[str, str] = {}  # id -> name
+
+    for msg in messages:
+        if not isinstance(msg, dict):
+            notes.append("dropped_non_object_message")
+            continue
+        role = msg.get("role")
+        m = dict(msg)
+
+        if role == "assistant":
+            tcs = m.get("tool_calls")
+            if tcs is None:
+                out.append(m)
+                continue
+            if not isinstance(tcs, list):
+                notes.append("assistant_tool_calls_not_list")
+                m.pop("tool_calls", None)
+                if m.get("content") is None:
+                    m["content"] = ""
+                out.append(m)
+                continue
+            cleaned: list[dict[str, Any]] = []
+            for i, tc in enumerate(tcs):
+                if not isinstance(tc, dict):
+                    notes.append(f"dropped_non_object_tool_call:{i}")
+                    continue
+                tid = str(tc.get("id") or "").strip()
+                if not tid:
+                    tid = f"repaired_call_{len(seen_ids)}_{i}"
+                    notes.append(f"invented_tool_call_id:{tid}")
+                if tid in seen_ids or tid in pending:
+                    notes.append(f"duplicate_tool_call_id:{tid}")
+                    tid = f"{tid}_dup{len(seen_ids)}"
+                fn = tc.get("function")
+                name = ""
+                args_raw = ""
+                if isinstance(fn, dict):
+                    name = str(fn.get("name") or "").strip()
+                    args = fn.get("arguments")
+                    if isinstance(args, str):
+                        args_raw = args
+                    elif args is None:
+                        args_raw = ""
+                    else:
+                        # Non-string arguments (llama.cpp edge cases)
+                        try:
+                            args_raw = json.dumps(args, ensure_ascii=False)
+                            notes.append(f"coerced_arguments_to_json:{tid}")
+                        except (TypeError, ValueError):
+                            args_raw = ""
+                            notes.append(f"dropped_unserializable_arguments:{tid}")
+                else:
+                    name = str(tc.get("name") or "").strip()
+                    notes.append(f"missing_function_envelope:{tid}")
+                if not name:
+                    name = "unknown_tool"
+                    notes.append(f"empty_tool_name:{tid}")
+                # Incomplete / non-JSON args: keep raw; execution validates later
+                if args_raw and args_raw.strip():
+                    try:
+                        json.loads(args_raw)
+                    except json.JSONDecodeError:
+                        notes.append(f"malformed_arguments_json:{tid}")
+                cleaned.append(
+                    {
+                        "id": tid,
+                        "type": "function",
+                        "function": {"name": name, "arguments": args_raw},
+                    }
+                )
+                pending[tid] = name
+                seen_ids.add(tid)
+            m["tool_calls"] = cleaned
+            if m.get("content") is None and not cleaned:
+                m["content"] = ""
+            out.append(m)
+            continue
+
+        if role == "tool":
+            tid = str(m.get("tool_call_id") or "").strip()
+            content = m.get("content")
+            if content is None:
+                m["content"] = ""
+                notes.append(f"null_tool_content:{tid or '?'}")
+            elif not isinstance(content, str):
+                try:
+                    m["content"] = json.dumps(content, ensure_ascii=False)
+                    notes.append(f"coerced_tool_content:{tid or '?'}")
+                except (TypeError, ValueError):
+                    m["content"] = str(content)
+                    notes.append(f"stringified_tool_content:{tid or '?'}")
+            if not tid:
+                notes.append("orphan_tool_result_no_id")
+                # Drop — cannot pair
+                continue
+            if tid not in pending:
+                notes.append(f"orphan_tool_result:{tid}")
+                # Keep content as user-visible quarantine note only if we can attach
+                # Drop orphan to avoid hard fail on resume
+                continue
+            pending.pop(tid, None)
+            m["tool_call_id"] = tid
+            out.append(m)
+            continue
+
+        # user / system / other
+        if m.get("content") is None and role in {"user", "system"}:
+            m["content"] = ""
+        out.append(m)
+
+    # Close remaining unpaired as cancelled (never success)
+    for tid, name in list(pending.items()):
+        notes.append(f"unpaired_tool_call_cancelled:{tid}")
+        out.append(
+            {
+                "role": "tool",
+                "tool_call_id": tid,
+                "content": json.dumps(
+                    {
+                        "ok": False,
+                        "error_code": "cancelled",
+                        "error": "Unpaired or malformed tool call sanitized as cancelled.",
+                        "tool": name,
+                    }
+                ),
+            }
+        )
+    return out, notes
+
+
 def assert_valid_history(
     messages: list[dict[str, Any]], *, repair: bool = False
 ) -> list[dict[str, Any]]:
-    msgs = repair_cancelled_unpaired(messages) if repair else list(messages)
+    if repair:
+        msgs, _notes = sanitize_tool_history(messages)
+        msgs = repair_cancelled_unpaired(msgs)
+    else:
+        msgs = list(messages)
     errors = validate_interaction_blocks(msgs)
     # After repair, unpaired should be gone; other errors still fail
     hard = [e for e in errors if not e.startswith("UNPAIRED_TOOL_CALL:")]

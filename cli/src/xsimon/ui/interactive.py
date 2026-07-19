@@ -660,6 +660,15 @@ class InteractivePresentation:
 
     def _working_header_text(self) -> str:
         with self._lock:
+            meta = self.state.status_meta or {}
+            ctx = str(meta.get("ctx") or self._context_label or "")
+            approval = str(meta.get("approval") or "ask")
+            session_state = ""
+            st = self.state.status.value if self.state.status else ""
+            if self.state.awaiting_confirmation:
+                session_state = "awaiting approval"
+            elif self.state.busy and st:
+                session_state = st.lower()
             return format_working_header(
                 model=self.state.model_label,
                 workspace=self.state.workspace_label or None,
@@ -668,6 +677,9 @@ class InteractivePresentation:
                 mode=self.state.mode,
                 width=self._terminal_width,
                 unicode=self.unicode,
+                context_label=ctx,
+                approval=approval,
+                session_state=session_state,
             )
 
     def _history_text(self) -> str:
@@ -723,20 +735,22 @@ class InteractivePresentation:
                 cut = min(self._scroll_offset, max(0, len(all_lines) - 1))
                 if cut:
                     text = "\n".join(all_lines[:-cut])
-            self.metrics.render_duration_ms_total += (
-                time.perf_counter() - t0
-            ) * 1000.0
+            self.metrics.record_render_ms((time.perf_counter() - t0) * 1000.0)
             return text or self._home_text()
 
     def _workspace_bar_text(self) -> str:
         with self._lock:
+            meta = self.state.status_meta or {}
+            approval = str(meta.get("approval") or "")
+            ctx = str(meta.get("ctx") or self._context_label or "")
             return format_workspace_bar(
                 workspace=self.state.workspace_label or None,
                 branch=self._branch_label,
-                context_label=self._context_label,
+                context_label=ctx,
                 mode=self.state.mode,
                 width=self._terminal_width,
                 unicode=self.unicode,
+                approval=approval,
             )
 
     def _status_text(self) -> str:

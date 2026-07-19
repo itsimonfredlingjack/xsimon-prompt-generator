@@ -15,7 +15,6 @@ from xsimon.ui.mascot import (
     MascotState,
     MascotVariant,
     compact_identity_lines,
-    compact_indicator,
     layout_home,
 )
 from xsimon.ui.masthead import compact_workspace, shorten_model_name
@@ -213,6 +212,57 @@ def format_home_workspace(
     return "\n".join(lines)
 
 
+def format_operator_status(
+    *,
+    model: str = "",
+    workspace: str | Path | None = None,
+    branch: str = "",
+    online: bool = True,
+    mode: str = "agent",
+    context_label: str = "",
+    approval: str = "ask",
+    session_state: str = "",
+    width: int = 80,
+    unicode: bool = True,
+) -> str:
+    """Thin operator truth line: LOCAL · model · ctx · repo · branch · approval · state.
+
+    Presentation only — never semantic authority.
+    """
+    model_s = shorten_model_name(model) if model else "model?"
+    ws = compact_workspace(workspace)
+    local = "LOCAL" if online else "OFFLINE"
+    parts: list[str] = [local, model_s]
+    if context_label:
+        parts.append(context_label if context_label.startswith("ctx") else f"ctx {context_label}")
+    # Prefer short repo name
+    repo = Path(ws).name if ws not in {"", "~"} else ws
+    parts.append(repo)
+    if branch:
+        parts.append(branch)
+    if approval:
+        parts.append(f"approval {approval}")
+    if session_state:
+        parts.append(session_state)
+    elif mode:
+        parts.append(mode)
+    line = " · ".join(parts)
+    if width < 48:
+        short = " · ".join([local, model_s, mode or "agent"])
+        return short[:width] if width > 0 else short
+    if len(line) > width:
+        # Drop approval then session_state
+        core = " · ".join(
+            p
+            for p in [local, model_s, context_label or None, repo, branch or None, mode]
+            if p
+        )
+        if len(core) > width:
+            core = " · ".join(p for p in [local, model_s, repo, mode] if p)
+        return core[:width]
+    return line
+
+
 def format_working_header(
     *,
     model: str = "",
@@ -222,28 +272,46 @@ def format_working_header(
     mode: str = "agent",
     width: int = 80,
     unicode: bool = True,
+    context_label: str = "",
+    approval: str = "ask",
+    session_state: str = "",
 ) -> str:
     """Compact identity chrome once conversation work has started.
 
-    Full Tethered Relay body stays on home only. Working uses compact sensor.
+    Full Tethered Relay body stays on home only. Working uses compact sensor
+    plus a dense operator status line (Helix/Codex-style truth surface).
     """
-    # Prefer compact signal indicator vocabulary over full body
-    left = compact_indicator(unicode=unicode)
-    # compact_indicator already includes "xsimon"; for header use short form
     face = face_mark(unicode=unicode)
     left = f"  {face}─ xsimon" if unicode else f"  {face}- xsimon"
     sym = get_symbols(unicode=unicode)
     local = f"{sym.ready} LOCAL" if online else f"{sym.failed} OFFLINE"
-    right_parts = [local]
-    if branch:
-        right_parts.append(branch)
-    if width >= 80 and mode:
-        right_parts.append(mode)
-    right = " · ".join(right_parts)
     if width < 48:
         return f"{left}  {local}"
-    pad = max(1, width - len(left) - len(right) - 2)
-    return f"{left}{' ' * pad}{right}"
+
+    status = format_operator_status(
+        model=model,
+        workspace=workspace,
+        branch=branch,
+        online=online,
+        mode=mode,
+        context_label=context_label,
+        approval=approval,
+        session_state=session_state,
+        width=max(20, width - len(left) - 3),
+        unicode=unicode,
+    )
+    # Prefer status as the primary truth; keep brand mark on the left
+    if width >= 64:
+        # Two-line: brand+LOCAL, then operator status
+        right_parts = [local]
+        if branch and width >= 80:
+            right_parts.append(branch)
+        right = " · ".join(right_parts)
+        pad = max(1, width - len(left) - len(right) - 2)
+        line1 = f"{left}{' ' * pad}{right}"
+        return f"{line1}\n{status}"
+    pad = max(1, width - len(left) - len(local) - 2)
+    return f"{left}{' ' * pad}{local}\n{status}"
 
 
 def format_workspace_bar(
@@ -254,6 +322,7 @@ def format_workspace_bar(
     mode: str = "agent",
     width: int = 80,
     unicode: bool = True,
+    approval: str = "",
 ) -> str:
     """Persistent context strip above the composer (home and working)."""
     ws = compact_workspace(workspace)
@@ -263,6 +332,8 @@ def format_workspace_bar(
     right_parts: list[str] = []
     if context_label:
         right_parts.append(context_label)
+    if approval:
+        right_parts.append(f"approval {approval}")
     right_parts.append(mode)
     right = " · ".join(right_parts)
     if width < 40:

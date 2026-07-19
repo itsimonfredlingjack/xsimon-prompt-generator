@@ -149,5 +149,34 @@ def incomplete_fence_open(text: str) -> bool:
 
 
 def render_assistant_streaming(text: str) -> str:
-    """Cheap streaming render — no per-token highlighting."""
-    return sanitize_text(text)
+    """Stable streaming render — no highlighting, no half-open fence jitter.
+
+    Closed fences are shown as plain monospaced blocks (language tag kept).
+    An unclosed fence is shown as plain text without a dangling ``` so the
+    visible region does not reflow when the closing fence arrives.
+    """
+    text = sanitize_text(text)
+    if not text:
+        return ""
+    if not incomplete_fence_open(text):
+        return text
+    # Split on last opening fence; keep prior committed text stable
+    idx = text.rfind("```")
+    if idx < 0:
+        return text
+    before = text[:idx]
+    after = text[idx + 3 :]
+    # Drop language tag line from the incomplete block for display stability
+    if after.startswith("\n"):
+        body = after[1:]
+    elif "\n" in after:
+        first, rest = after.split("\n", 1)
+        # first may be language id
+        body = rest if first.strip().isalnum() or not first.strip() else after
+    else:
+        body = after  # incomplete language tag only — hide fence glyph
+        return before.rstrip("\n")
+    # Present incomplete code as plain indented block (no fence markers)
+    if body:
+        return (before.rstrip("\n") + "\n" + body).lstrip("\n") if before else body
+    return before.rstrip("\n")

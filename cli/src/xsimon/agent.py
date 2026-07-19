@@ -33,6 +33,7 @@ from xsimon.reporting import build_change_report
 from xsimon.sandbox import SandboxConfig
 from xsimon.tool_parse import call_signature
 from xsimon.tools.base import make_error_result
+from xsimon.tools.exposure import ToolExposureMode, normalize_exposure_mode
 from xsimon.tools.registry import ToolRegistry, default_registry
 from xsimon.ui.contracts import (
     ConfirmationPort,
@@ -89,12 +90,21 @@ class Agent:
         presentation: PresentationSink | None = None,
         confirmation: ConfirmationPort | None = None,
         sandbox: SandboxConfig | None = None,
+        tool_exposure: str | ToolExposureMode | None = None,
     ) -> None:
         self.client = client
         self.workspace = workspace
         self.limits = limits or AgentLimits()
         mode = tool_mode or getattr(client.config.model, "tool_mode", ToolMode.NATIVE_WITH_FALLBACK)
         self.tool_mode = ToolMode(mode) if not isinstance(mode, ToolMode) else mode
+        exposure_raw = tool_exposure
+        if exposure_raw is None:
+            exposure_raw = getattr(
+                getattr(client, "config", None) and getattr(client.config, "model", None),
+                "tool_exposure",
+                None,
+            )
+        self.tool_exposure = normalize_exposure_mode(exposure_raw)
         self.ledger = EventLedger() if ledger is None else ledger
         self.permissions = permissions or PermissionEngine(workspace, ledger=self.ledger)
         self.mutations = mutations or MutationService(
@@ -167,14 +177,29 @@ class Agent:
                 {
                     "role": "system",
                     "content": build_system_prompt(
-                        workspace_label=str(self.workspace.root)
+                        workspace_label=str(self.workspace.root),
+                        tool_exposure=self.tool_exposure,
                     ),
                 }
             )
         messages.append({"role": "user", "content": user_text})
 
         use_native = self._decide_native()
-        tools = self.registry.openai_tools() if use_native else None
+        tools = (
+            self.registry.openai_tools(exposure=self.tool_exposure)
+            if use_native
+            else None
+        )
+        try:
+            self.ledger.append(
+                "tools.exposure",
+                mode=self.tool_exposure.value,
+                count=len(tools or []),
+                tokens=self.registry.tools_token_estimate(exposure=self.tool_exposure),
+                names=list(self.registry.exposed_names(self.tool_exposure)),
+            )
+        except Exception:
+            pass
 
         rounds = 0
         tool_calls_executed = 0
@@ -512,6 +537,49 @@ class Agent:
                 continue
 
             call = calls[0]
+            # Exposure gate: registered backend tool that is hidden from this mode
+            # (unknown names still fall through to execute → unknown_tool).
+            if (
+                self.registry.get(call.name) is not None
+                and not self.registry.is_exposed(call.name, self.tool_exposure)
+            ):
+                err_content = (
+                    f"Tool {call.name!r} is not available in tool_exposure="
+                    f"{self.tool_exposure.value}. Available: "
+                    f"{', '.join(self.registry.exposed_names(self.tool_exposure))}."
+                )
+                if call.source is ToolCallSource.NATIVE:
+                    messages.append(
+                        build_assistant_tool_message(response.text, (call,))
+                    )
+                else:
+                    messages.append({"role": "assistant", "content": response.text})
+                messages.append(build_tool_message(call.id, err_content))
+                emit(
+                    "tool.failed",
+                    round=rounds,
+                    tool=call.name,
+                    error_code="tool_not_exposed",
+                )
+                no_progress += 1
+                if no_progress >= self.limits.max_no_progress_rounds:
+                    term = AgentTermination(
+                        reason=TerminationReason.NO_PROGRESS,
+                        message="No progress after repeated unavailable-tool calls.",
+                        rounds=rounds,
+                        tool_calls_executed=tool_calls_executed,
+                        final_text=final_text,
+                    )
+                    emit("agent.terminated", reason=term.reason.value)
+                    return AgentRunResult(
+                        text=final_text or term.message,
+                        termination=term,
+                        messages=messages,
+                        events=self.ledger,
+                        elapsed_seconds=time.perf_counter() - started,
+                    )
+                continue
+
             if tool_calls_executed >= self.limits.max_tool_calls:
                 term = AgentTermination(
                     reason=TerminationReason.MAX_TOOL_CALLS,
@@ -1199,12 +1267,21 @@ class Agent:
             inject_capsule_into_messages,
             resolve_effective_budget,
         )
-        from xsimon.session import assert_valid_history, repair_cancelled_unpaired
+        from xsimon.session import assert_valid_history, sanitize_tool_history
 
-        # Always repair unpaired cancelled tool calls before model request
-        messages = repair_cancelled_unpaired(messages)
+        # Sanitize malformed tool envelopes + pair unpaired calls (llama.cpp safe)
+        messages, sanitize_notes = sanitize_tool_history(messages)
+        if sanitize_notes:
+            try:
+                emit(
+                    "session.history_sanitized",
+                    notes=sanitize_notes[:24],
+                    note_count=len(sanitize_notes),
+                )
+            except Exception:
+                pass
         try:
-            assert_valid_history(messages, repair=False)
+            assert_valid_history(messages, repair=True)
         except Exception:
             emit("session.schema_rejected", reason="interaction_integrity")
             return messages, True

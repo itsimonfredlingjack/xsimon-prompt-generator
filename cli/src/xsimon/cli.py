@@ -108,6 +108,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Tool protocol: native, fallback, or native_with_fallback (default).",
     )
     parser.add_argument(
+        "--tool-exposure",
+        dest="tool_exposure",
+        choices=["full", "explore", "edit", "write", "verify", "read_only"],
+        help=(
+            "Model-facing tool schemas: full (default), explore, edit, write, "
+            "verify, or read_only. Backend tools remain registered."
+        ),
+    )
+    parser.add_argument(
         "--workspace",
         dest="workspace",
         type=Path,
@@ -200,6 +209,7 @@ def _cli_overrides(args: argparse.Namespace) -> dict:
         "request_timeout_seconds": args.request_timeout_seconds,
         "max_retries": args.max_retries,
         "tool_mode": args.tool_mode,
+        "tool_exposure": getattr(args, "tool_exposure", None),
         "sandbox_mode": getattr(args, "sandbox_mode", None),
         "sandbox_backend": getattr(args, "sandbox_backend", None),
         "ui_theme": getattr(args, "ui_theme", None),
@@ -509,6 +519,7 @@ def _cmd_oneshot_agent(
         client,
         workspace,
         tool_mode=client.config.model.tool_mode,
+        tool_exposure=getattr(client.config.model, "tool_exposure", "full"),
         interactive=sys.stdin.isatty(),
         presentation=ui,
         confirmation=ui,
