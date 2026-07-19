@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.10.4 — Context header, observation collapse, run_log (section 5)
+
+Wire section-5 memory engineering without a freestyle STATE.md brain:
+
+* **Runtime context** always injected on the system message: workspace, profile,
+  last 3 shell receipts from the ledger
+* **Observation collapse**: every 5 tool turns (and pre-measure) long older
+  tool payloads become `{"observation":"…","truncated_raw":true}`
+* **run_log** on completed runs appended to session `state_capsule`
+  (goal → tools → verified)
+* Token-threshold compaction unchanged (still primary for 8K)
+
 ## 0.10.3 — Harness risk tiers (section 4)
 
 Three tiers **inside the harness** (not the model):

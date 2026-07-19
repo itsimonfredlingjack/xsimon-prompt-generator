@@ -33,6 +33,13 @@ from xsimon.protocol import (
 )
 from xsimon.reporting import build_change_report, build_operator_delta
 from xsimon.risk import RiskTier, risk_tier_for_mutation
+from xsimon.runtime_context import (
+    append_run_log,
+    build_runtime_context_block,
+    collapse_old_tool_messages,
+    inject_runtime_context_into_system,
+    should_collapse_by_turns,
+)
 from xsimon.sandbox import SandboxConfig
 from xsimon.tool_parse import call_signature
 from xsimon.tools.base import make_error_result
@@ -288,6 +295,8 @@ class Agent:
                 }
             )
         messages.append({"role": "user", "content": user_text})
+        # Section 5: always inject cwd/profile/recent shell header
+        messages = self._with_runtime_context(messages)
 
         use_native = self._decide_native()
         tools = (
@@ -308,6 +317,11 @@ class Agent:
                 profile=self.profile.value,
                 shell_policy=self.presets.shell_policy,
                 loop_controller=self.presets.loop_controller,
+            )
+            self.ledger.append(
+                "context.runtime_header",
+                profile=self.profile.value,
+                workspace=str(self.workspace.root),
             )
         except Exception:
             pass
@@ -623,6 +637,17 @@ class Agent:
                     tool_calls_executed=tool_calls_executed,
                     final_text=final_text,
                 )
+                self._record_run_log(
+                    user_text=user_text,
+                    goal=goal,
+                    tool_calls=tool_calls_executed,
+                    rounds=rounds,
+                    verified=not bool(
+                        goal and getattr(goal, "verification_incomplete", False)
+                    ),
+                    reason=term.reason.value,
+                    emit=emit,
+                )
                 emit("agent.terminated", reason=term.reason.value)
                 messages.append({"role": "assistant", "content": final_text})
                 return AgentRunResult(
@@ -935,6 +960,21 @@ class Agent:
                     emit("goal.updated", **goal.to_event_dict())
                 except Exception:
                     pass
+
+            # Section 5: collapse long older tool outputs every K tool turns
+            if should_collapse_by_turns(tool_calls_executed):
+                messages, n_col = collapse_old_tool_messages(messages)
+                if n_col:
+                    try:
+                        emit(
+                            "context.observations_collapsed",
+                            collapsed=n_col,
+                            tool_calls_executed=tool_calls_executed,
+                        )
+                    except Exception:
+                        pass
+            # Refresh runtime header with latest shell receipts
+            messages = self._with_runtime_context(messages)
 
             # Progress tracking
             result_key = f"{call.name}:{result.status.value}:{result.error_code}:{result.summary}"
@@ -1557,6 +1597,12 @@ class Agent:
         else:
             existing_summary = ""
 
+        # Refresh runtime header; collapse fat tool payloads before measure when heavy
+        messages = self._with_runtime_context(messages)
+        messages, n_pre = collapse_old_tool_messages(messages)
+        if n_pre:
+            emit("context.observations_collapsed", collapsed=n_pre, phase="pre_measure")
+
         est = counter.count_messages(messages, tools=tools)
         emit(
             "context.measured",
@@ -1621,6 +1667,71 @@ class Agent:
                 )
                 return working, True
         return working, False
+
+    def _with_runtime_context(
+        self, messages: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        block = build_runtime_context_block(
+            workspace=str(self.workspace.root),
+            profile=self.profile.value,
+            ledger=self.ledger,
+        )
+        return inject_runtime_context_into_system(messages, block)
+
+    def _record_run_log(
+        self,
+        *,
+        user_text: str,
+        goal: GoalState | None,
+        tool_calls: int,
+        rounds: int,
+        verified: bool,
+        reason: str,
+        emit: Callable[..., None] | None = None,
+    ) -> None:
+        """Append goal→actions→verification entry to session capsule."""
+        if self.session_doc is None:
+            try:
+                if emit:
+                    emit(
+                        "run_log.recorded",
+                        goal=(user_text or "")[:200],
+                        tools=tool_calls,
+                        verified=verified,
+                        session=False,
+                    )
+            except Exception:
+                pass
+            return
+        try:
+            capsule = dict(getattr(self.session_doc, "state_capsule", None) or {})
+            goal_text = (
+                goal.user_goal
+                if goal is not None and getattr(goal, "user_goal", None)
+                else user_text
+            )
+            capsule = append_run_log(
+                capsule,
+                goal=goal_text or "",
+                tool_calls=tool_calls,
+                verified=verified,
+                rounds=rounds,
+                reason=reason,
+            )
+            capsule.setdefault("workspace", str(self.workspace.root))
+            capsule.setdefault("objective", (goal_text or "")[:500])
+            self.session_doc.state_capsule = capsule
+            self.session_doc.dirty = True
+            if emit:
+                emit(
+                    "run_log.recorded",
+                    goal=(goal_text or "")[:200],
+                    tools=tool_calls,
+                    verified=verified,
+                    session=True,
+                )
+        except Exception:
+            pass
 
     def _decide_native(self) -> bool:
         if self.tool_mode is ToolMode.NATIVE:

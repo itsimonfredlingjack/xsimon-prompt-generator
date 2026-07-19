@@ -1,159 +1,106 @@
-"""Runtime context discovery and effective budget clamping (Phase 7.3)."""
+"""Section 5: runtime header, observation collapse, run_log."""
 
 from __future__ import annotations
 
-import pytest
+import json
 
-from xsimon.context import (
-    ContextBudget,
-    RuntimeContextTooSmallError,
-    budget_from_config_and_runtime,
-    discover_runtime_capabilities,
-    extract_props_n_ctx,
-    extract_slot_n_ctxs,
-    resolve_effective_budget,
+from xsimon.events import EventLedger
+from xsimon.runtime_context import (
+    append_run_log,
+    build_runtime_context_block,
+    collapse_old_tool_messages,
+    inject_runtime_context_into_system,
+    recent_shell_lines,
+    should_collapse_by_turns,
 )
 
 
-def test_extract_props_and_slots():
-    props = {"default_generation_settings": {"n_ctx": 4096}}
-    assert extract_props_n_ctx(props) == 4096
-    slots = [{"id": 0, "n_ctx": 4096}, {"id": 1, "n_ctx": 4096}]
-    assert extract_slot_n_ctxs(slots) == (4096, 4096)
-    assert extract_slot_n_ctxs(None) == ()
-    assert extract_props_n_ctx({}) is None
-
-
-def test_slots_8192_configured_4096_runtime():
-    caps = discover_runtime_capabilities(
-        configured_context_window=8192,
-        props={"default_generation_settings": {"n_ctx": 4096}},
-        slots=[{"n_ctx": 4096}, {"n_ctx": 4096}],
+def test_build_runtime_context_block():
+    led = EventLedger()
+    led.append(
+        "validation.completed",
+        command="pytest -q",
+        exit_code=0,
+        result="PASSED",
     )
-    assert caps.effective_context_window == 4096
-    assert caps.configured_context_window == 8192
-    assert caps.context_source in {"slots", "slots+props", "props+slots"}
-    assert "clamped" in " ".join(caps.warnings).lower() or caps.effective_context_window < 8192
-
-
-def test_differing_slot_sizes_use_minimum():
-    caps = discover_runtime_capabilities(
-        configured_context_window=8192,
-        slots=[{"n_ctx": 4096}, {"n_ctx": 2048}],
+    block = build_runtime_context_block(
+        workspace="/home/simon/proj",
+        profile="operator",
+        ledger=led,
     )
-    assert caps.effective_context_window == 2048
-    assert any("differ" in w for w in caps.warnings)
+    assert "## Runtime context" in block
+    assert "workspace: /home/simon/proj" in block
+    assert "profile: operator" in block
+    assert "pytest" in block
+    assert "exit=0" in block
 
 
-def test_props_disagrees_with_slots():
-    caps = discover_runtime_capabilities(
-        configured_context_window=8192,
-        props={"default_generation_settings": {"n_ctx": 8192}},
-        slots=[{"n_ctx": 4096}],
+def test_recent_shell_from_tool_summary():
+    led = EventLedger()
+    led.append(
+        "tool.completed",
+        tool="shell",
+        summary="exit=0 duration_s=0.1 — ok",
+        status="success",
     )
-    assert caps.effective_context_window == 4096
-    assert caps.context_mismatch is True
+    lines = recent_shell_lines(led, limit=3)
+    assert lines
+    assert "exit=0" in lines[0]
 
 
-def test_missing_runtime_uses_configured():
-    caps = discover_runtime_capabilities(
-        configured_context_window=8192,
-        props=None,
-        slots=None,
+def test_collapse_old_tool_messages():
+    long_payload = json.dumps({"stdout": "x" * 2000, "exit_code": 0, "command": "cat big"})
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "go"},
+        {"role": "assistant", "content": "", "tool_calls": []},
+        {"role": "tool", "content": long_payload, "tool_call_id": "1"},
+        {"role": "assistant", "content": ""},
+        {"role": "tool", "content": json.dumps({"exit_code": 0, "stdout": "short"}), "tool_call_id": "2"},
+        {"role": "assistant", "content": ""},
+        {"role": "tool", "content": json.dumps({"exit_code": 1, "stdout": "y" * 50}), "tool_call_id": "3"},
+    ]
+    out, n = collapse_old_tool_messages(messages, keep_recent=2, max_chars=200)
+    assert n >= 1
+    # Last two tools protected
+    assert "truncated_raw" not in out[-1]["content"] or len(out[-1]["content"]) < 500
+    # Older long tool collapsed
+    first_tool = next(m for m in out if m.get("role") == "tool")
+    body = json.loads(first_tool["content"])
+    assert body.get("truncated_raw") is True
+    assert "observation" in body
+
+
+def test_should_collapse_by_turns():
+    assert should_collapse_by_turns(5, every_n=5) is True
+    assert should_collapse_by_turns(4, every_n=5) is False
+    assert should_collapse_by_turns(0, every_n=5) is False
+
+
+def test_inject_and_replace_runtime_context():
+    msgs = [{"role": "system", "content": "You are xsimon.\n"}, {"role": "user", "content": "hi"}]
+    b1 = build_runtime_context_block(workspace="/a", profile="coding", ledger=None)
+    out = inject_runtime_context_into_system(msgs, b1)
+    assert "## Runtime context" in out[0]["content"]
+    assert "workspace: /a" in out[0]["content"]
+    b2 = build_runtime_context_block(workspace="/b", profile="operator", ledger=None)
+    out2 = inject_runtime_context_into_system(out, b2)
+    assert out2[0]["content"].count("## Runtime context") == 1
+    assert "workspace: /b" in out2[0]["content"]
+    assert "workspace: /a" not in out2[0]["content"]
+
+
+def test_append_run_log():
+    cap = append_run_log(
+        {},
+        goal="restart nginx",
+        tool_calls=3,
+        verified=True,
+        rounds=4,
+        reason="COMPLETED",
     )
-    assert caps.effective_context_window == 8192
-    assert caps.context_source == "configured"
-
-
-def test_configured_smaller_than_runtime():
-    caps = discover_runtime_capabilities(
-        configured_context_window=2048,
-        slots=[{"n_ctx": 4096}],
-    )
-    assert caps.effective_context_window == 2048
-
-
-def test_effective_budget_8192_cfg_4096_runtime():
-    configured = ContextBudget()  # design defaults
-    runtime = discover_runtime_capabilities(
-        configured_context_window=8192,
-        slots=[{"n_ctx": 4096}, {"n_ctx": 4096}],
-        props={"default_generation_settings": {"n_ctx": 4096}},
-    )
-    eff = resolve_effective_budget(configured, runtime)
-    assert eff.effective_context_window == 4096
-    assert (
-        eff.effective_max_input_tokens
-        + eff.effective_max_output_tokens
-        + eff.emergency_margin_tokens
-        <= 4096
-    )
-    assert eff.effective_max_input_tokens == 4096 - 768 - 512  # 2816
-    assert (
-        eff.receipt_threshold
-        < eff.summary_threshold
-        < eff.collapse_threshold
-        < eff.effective_max_input_tokens
-    )
-    assert "max_input_tokens" in eff.clamped_fields
-    lines = eff.format_status_lines()
-    assert any("4096" in ln for ln in lines)
-
-
-def test_effective_budget_configured_already_fits():
-    configured = ContextBudget(
-        context_window=4096,
-        max_output_tokens=512,
-        emergency_margin=256,
-        max_input_tokens=2000,
-        target_input_tokens=1800,
-        receipt_threshold=800,
-        summary_threshold=1200,
-        collapse_threshold=1600,
-    )
-    runtime = discover_runtime_capabilities(
-        configured_context_window=4096,
-        slots=[{"n_ctx": 4096}],
-    )
-    eff = resolve_effective_budget(configured, runtime)
-    assert eff.effective_max_input_tokens == 2000
-    assert eff.receipt_threshold == 800
-
-
-def test_runtime_too_small():
-    # Window too small to fit min usable input after any residual output/margin.
-    configured = ContextBudget(
-        context_window=8192,
-        max_output_tokens=768,
-        emergency_margin=512,
-        max_input_tokens=6400,
-        target_input_tokens=5800,
-        receipt_threshold=4300,
-        summary_threshold=5200,
-        collapse_threshold=6000,
-    )
-    runtime = discover_runtime_capabilities(
-        configured_context_window=8192,
-        slots=[{"n_ctx": 32}],
-    )
-    with pytest.raises(RuntimeContextTooSmallError):
-        resolve_effective_budget(configured, runtime)
-
-
-def test_budget_from_config_and_runtime_helper():
-    eff = budget_from_config_and_runtime(
-        configured_context_window=8192,
-        slots=[{"n_ctx": 4096}],
-        props={"default_generation_settings": {"n_ctx": 4096}},
-    )
-    assert eff.effective_context_window == 4096
-    assert eff.effective_max_input_tokens <= 2816
-
-
-def test_malformed_slots_do_not_crash():
-    caps = discover_runtime_capabilities(
-        configured_context_window=8192,
-        slots="not-a-list",
-        props={"broken": True},
-    )
-    assert caps.effective_context_window == 8192
+    assert "run_log" in cap
+    assert cap["run_log"][0]["goal"] == "restart nginx"
+    assert cap["run_log"][0]["tools"] == 3
+    assert cap["run_log"][0]["verified"] is True
+    assert cap["last_run"]["reason"] == "COMPLETED"

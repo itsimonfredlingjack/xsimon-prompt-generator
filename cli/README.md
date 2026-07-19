@@ -1,12 +1,12 @@
-# xsimon Signal Console (0.10.3)
+# xsimon Signal Console (0.10.4)
 
 Local llama.cpp agent CLI for a single operator: chat, read tools, approval-gated
 edits, controlled validation commands, sessions, context compaction, optional
 Docker sandbox isolation, and a high-performance **Signal Console** terminal UI.
 
-**Package version `0.10.3`**: six-tool surface, operator host loop, shell receipts,
-AGENTS.md injection, and harness **risk tiers** (auto / explain-and-execute /
-hard-confirm). Opt-in `--profile operator`. Default **coding**. Themes: `/theme`.
+**Package version `0.10.4`**: operator host loop, risk tiers, AGENTS.md, plus
+**runtime context** (cwd + recent shell), **observation collapse** of fat tool
+outputs, and session **run_log**. Opt-in `--profile operator`. Default **coding**.
 
 ```bash
 xsimon --profile operator                 # hard-confirm ON for nuclear ops
