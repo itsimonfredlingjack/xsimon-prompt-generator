@@ -1,13 +1,14 @@
-# xsimon Signal Console (0.10.0)
+# xsimon Signal Console (0.10.1)
 
 Local llama.cpp agent CLI for a single operator: chat, read tools, approval-gated
 edits, controlled validation commands, sessions, context compaction, optional
 Docker sandbox isolation, and a high-performance **Signal Console** terminal UI.
 
-**Package version `0.10.0`** adds an opt-in **operator profile** with unrestricted
-host shell and a harness-owned inspect → act → verify loop. Default remains the
-safe **coding** profile. Interactive transcript is colored by role via themes
-(`/theme xsimon|system|mono`).
+**Package version `0.10.1`** keeps a **six-tool** surface (shell-primary under
+operator), tight shell receipts (`exit_code`/`duration_s`/stdio), short schemas,
+`list_files` depth control, and `grep` filename mode. Opt-in **operator** profile
+adds unrestricted host shell + inspect→act→verify. Default is safe **coding**.
+Themes: `/theme xsimon|system|mono`.
 
 ## Features
 

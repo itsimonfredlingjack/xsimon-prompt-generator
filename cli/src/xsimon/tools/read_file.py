@@ -21,23 +21,27 @@ SCHEMA: dict[str, Any] = {
     "properties": {
         "path": {
             "type": "string",
-            "description": "Workspace-relative path to a text file.",
+            "description": "Workspace-relative UTF-8 file path.",
             "minLength": 1,
         },
         "start_line": {
             "type": "integer",
-            "description": "1-based start line (inclusive). Default 1.",
+            "description": "1-based start line. Default 1.",
             "minimum": 1,
         },
         "end_line": {
             "type": "integer",
-            "description": "1-based end line (inclusive). Optional.",
+            "description": "1-based end line inclusive. Optional.",
             "minimum": 1,
         },
     },
     "required": ["path"],
     "additionalProperties": False,
 }
+
+DESCRIPTION = (
+    "Read a workspace UTF-8 text file. Optional start_line/end_line (default ~240 lines)."
+)
 
 _DENIED_CODES = {
     "OUTSIDE_WORKSPACE",

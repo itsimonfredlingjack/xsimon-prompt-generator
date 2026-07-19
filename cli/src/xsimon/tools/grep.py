@@ -1,4 +1,4 @@
-"""grep — pure-Python workspace text search via Workspace (no subprocess)."""
+"""grep — workspace content or filename search (via Workspace, no shell)."""
 
 from __future__ import annotations
 
@@ -21,21 +21,31 @@ SCHEMA: dict[str, Any] = {
     "properties": {
         "pattern": {
             "type": "string",
-            "description": "Regular expression pattern to search for.",
+            "description": "Regex (content mode) or filename substring/glob-ish regex (filename mode).",
             "minLength": 1,
         },
         "path": {
             "type": "string",
-            "description": "Optional workspace-relative file or directory to search under.",
+            "description": "Workspace-relative file or directory. Default: .",
         },
         "case_insensitive": {
             "type": "boolean",
-            "description": "If true, match without regard to case. Default false.",
+            "description": "Case-insensitive match. Default false.",
+        },
+        "search_mode": {
+            "type": "string",
+            "enum": ["content", "filename"],
+            "description": "content = search file bodies; filename = match path names only. Default content.",
         },
     },
     "required": ["pattern"],
     "additionalProperties": False,
 }
+
+DESCRIPTION = (
+    "Search workspace: content (regex on file text) or filename (regex on paths). "
+    "Returns relative paths and line numbers for content matches."
+)
 
 
 def run(
@@ -48,6 +58,15 @@ def run(
     pattern = str(args["pattern"])
     path = args.get("path")
     case_insensitive = bool(args.get("case_insensitive") or False)
+    mode_raw = args.get("search_mode") or "content"
+    search_mode = str(mode_raw).strip().lower()
+    if search_mode not in {"content", "filename"}:
+        return make_error_result(
+            call,
+            status=ToolStatus.INVALID,
+            summary="search_mode must be content or filename",
+            error_code="invalid_arguments",
+        )
     target = str(path) if isinstance(path, str) and path else "."
 
     flags = re.MULTILINE
@@ -98,6 +117,9 @@ def run(
             summary=exc.message,
             error_code=exc.code,
         )
+
+    if search_mode == "filename":
+        return _filename_search(call, regex, files, pattern)
 
     matches: list[dict[str, Any]] = []
     omitted = 0
@@ -152,6 +174,7 @@ def run(
         "omitted": omitted,
         "truncated": truncated or omitted > 0,
         "pattern": pattern,
+        "search_mode": "content",
         "skipped_files": skipped_files,
     }
     summary = f"Found {len(matches)} match(es)"
@@ -161,12 +184,56 @@ def run(
         call,
         summary=summary,
         model_payload=payload,
-        truncated=bool(truncated or omitted > 0),
-        metadata={
-            "match_count": len(matches),
-            "omitted": omitted,
-            "skipped_files": skipped_files,
-        },
+        truncated=bool(payload["truncated"]),
+        metadata={"count": len(matches), "omitted": omitted},
+    )
+
+
+def _filename_search(
+    call: ToolCall,
+    regex: re.Pattern[str],
+    files: list[str],
+    pattern: str,
+) -> ToolResult:
+    matches: list[dict[str, Any]] = []
+    omitted = 0
+    truncated = False
+    chars = 2
+    for rel in files:
+        base = rel.rsplit("/", 1)[-1]
+        if regex.search(rel) is None and regex.search(base) is None:
+            continue
+        entry = {"path": rel, "line": None, "text": base}
+        if len(matches) >= MAX_MATCHES:
+            omitted += 1
+            truncated = True
+            continue
+        estimate = len(rel) + 16
+        if chars + estimate > MAX_MODEL_CHARS:
+            omitted += 1
+            truncated = True
+            continue
+        matches.append(entry)
+        chars += estimate
+
+    payload = {
+        "matches": matches,
+        "count": len(matches),
+        "omitted": omitted,
+        "truncated": truncated or omitted > 0,
+        "pattern": pattern,
+        "search_mode": "filename",
+        "skipped_files": 0,
+    }
+    summary = f"Found {len(matches)} filename match(es)"
+    if omitted:
+        summary += f" ({omitted} omitted)"
+    return make_success_result(
+        call,
+        summary=summary,
+        model_payload=payload,
+        truncated=bool(payload["truncated"]),
+        metadata={"count": len(matches), "omitted": omitted, "search_mode": "filename"},
     )
 
 
@@ -179,6 +246,8 @@ def _collect_files(workspace: Workspace, path: str | None) -> list[str]:
     if resolved.is_regular_file or resolved.is_file:
         return [resolved.relative]
     if resolved.is_dir:
-        paths, _t, _tr, _sk = workspace.iter_files(under=resolved.relative, max_paths=5000)
+        paths, _t, _tr, _sk = workspace.iter_files(
+            under=resolved.relative, max_paths=5000
+        )
         return paths
     return []

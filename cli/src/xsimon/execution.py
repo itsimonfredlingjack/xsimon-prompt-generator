@@ -165,17 +165,29 @@ class CommandResult:
     host_etc_bound: bool = False
     mount_categories: tuple[str, ...] = ()
 
+    def display_command(self) -> str:
+        if self.argv:
+            return " ".join(str(a) for a in self.argv)
+        return self.validation.command or ""
+
     def to_payload(self) -> dict[str, Any]:
+        """Full ledger/UI payload. Prefer to_model_receipt() for model-facing JSON."""
+        dur = round(self.duration_seconds, 4)
+        cmd = self.display_command()
         return {
+            # Canonical receipt contract (section 2) — always present for models
+            "command": cmd,
+            "cwd": self.cwd,
+            "exit_code": self.exit_code,
+            "duration_s": dur,
+            "stdout": self.stdout,
+            "stderr": self.stderr,
+            # Compatibility / harness fields
             "status": self.status,
             "summary": self.summary,
             "argv": list(self.argv),
-            "cwd": self.cwd,
             "classification": self.classification,
-            "exit_code": self.exit_code,
-            "duration_seconds": round(self.duration_seconds, 4),
-            "stdout": self.stdout,
-            "stderr": self.stderr,
+            "duration_seconds": dur,
             "stdout_total_bytes": self.stdout_total_bytes,
             "stderr_total_bytes": self.stderr_total_bytes,
             "truncated": self.truncated,
@@ -210,6 +222,25 @@ class CommandResult:
             "nofile": self.nofile,
             "host_etc_bound": self.host_etc_bound,
             "mount_categories": list(self.mount_categories),
+        }
+
+    def to_model_receipt(self) -> dict[str, Any]:
+        """Compact model-facing receipt: stdout/stderr/exit_code/duration_s + command/cwd."""
+        full = self.to_payload()
+        return {
+            "command": full["command"],
+            "cwd": full["cwd"],
+            "exit_code": full["exit_code"],
+            "duration_s": full["duration_s"],
+            "stdout": full["stdout"],
+            "stderr": full["stderr"],
+            "status": full["status"],
+            "truncated": full["truncated"],
+            "classification": full["classification"],
+            "validation": full["validation"],
+            "error_code": full["error_code"],
+            "sandboxed": full["sandboxed"],
+            "sandbox_backend": full["sandbox_backend"],
         }
 
 
@@ -1142,7 +1173,8 @@ class ExecutionService:
     def tool_result_from_command(
         self, call: ToolCall, result: CommandResult
     ) -> ToolResult:
-        payload = result.to_payload()
+        receipt = result.to_model_receipt()
+        full = result.to_payload()
         status_map = {
             "SUCCESS": ToolStatus.SUCCESS,
             "FAILED": ToolStatus.FAILED,
@@ -1155,13 +1187,16 @@ class ExecutionService:
         # SUCCESS with truncated still SUCCESS but truncated flag set
         if result.truncated and st is ToolStatus.SUCCESS:
             st = ToolStatus.TRUNCATED
+        code = result.exit_code
+        dur = round(result.duration_seconds, 3)
+        summary = f"exit={code} duration_s={dur} — {result.summary}"
         return ToolResult(
             tool_call_id=call.id,
             name=call.name,
             status=st,
-            summary=result.summary,
-            model_content=json.dumps(redact(payload), ensure_ascii=False),
-            metadata=redact(payload) if isinstance(redact(payload), dict) else {},
+            summary=summary,
+            model_content=json.dumps(redact(receipt), ensure_ascii=False),
+            metadata=redact(full) if isinstance(redact(full), dict) else {},
             error_code=result.error_code,
             retryable=result.retryable,
             truncated=result.truncated,

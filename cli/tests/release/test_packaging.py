@@ -17,6 +17,7 @@ def test_version_is_0_10_x():
     parts = xsimon.__version__.split(".")
     assert int(parts[0]) == 0
     assert int(parts[1]) >= 10
+    assert int(parts[2]) >= 0
 
 
 def test_build_wheel_and_clean_install(tmp_path: Path):

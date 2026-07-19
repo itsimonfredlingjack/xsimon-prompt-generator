@@ -40,12 +40,8 @@ SCHEMA: dict[str, Any] = {
 }
 
 DESCRIPTION = (
-    "Run one bounded command as an argument array without invoking a shell. "
-    "Intended for focused validation (pytest, ruff, compileall) or read-only "
-    "Git inspection. Exact user approval is normally required. "
-    "Shell syntax (pipelines, redirection, expansion) is unsupported. "
-    "Package installation, network access, privilege escalation, Docker, "
-    "and destructive Git commands are blocked."
+    "Run one argv command without an OS shell (pytest/ruff/git status). "
+    "No pipes/install/docker/sudo. Returns exit_code, stdout, stderr, duration_s."
 )
 
 # Coding alias (explicit)
@@ -96,20 +92,11 @@ def schema_for_policy(shell_policy: str | ShellPolicyMode) -> dict[str, Any]:
 def description_for_policy(shell_policy: str | ShellPolicyMode) -> str:
     if str(shell_policy) in {ShellPolicyMode.HOST.value, "host"}:
         return (
-            "Run one host command with full machine access (operator profile). "
-            "Prefer `command` for shell syntax (pipelines, redirects); "
-            "or pass argv like [\"bash\", \"-lc\", \"...\"]. "
-            "High-risk (sudo, mkfs, reboot, dd to /dev, rm -rf /) requires confirmation. "
-            "Report exit codes from the tool receipt only."
+            "Run one host command (operator). Prefer `command` for pipes/redirects, "
+            "or argv. Receipt: exit_code, stdout, stderr, duration_s. "
+            "High-risk (sudo, mkfs, reboot, dd /dev, rm -rf /) needs confirm."
         )
-    return (
-        "Run one bounded command as an argument array without invoking a shell. "
-        "Intended for focused validation (pytest, ruff, compileall) or read-only "
-        "Git inspection. Exact user approval is normally required. "
-        "Shell syntax (pipelines, redirection, expansion) is unsupported. "
-        "Package installation, network access, privilege escalation, Docker, "
-        "and destructive Git commands are blocked."
-    )
+    return DESCRIPTION
 
 
 def run(

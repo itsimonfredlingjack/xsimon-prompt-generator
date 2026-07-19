@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.10.1 — Minimal tool surface polish (section 2)
+
+Keep six tools; improve reliability for 12B-class models.
+
+* **Shell receipt contract** — model JSON always includes `command`, `cwd`,
+  `exit_code`, `duration_s`, `stdout`, `stderr`; summary has `exit=` / `duration_s=`
+* **Short imperative tool descriptions** for coding + operator shell
+* **`list_files`**: optional `recursive` and `max_depth` (token control)
+* **`grep`**: optional `search_mode` `content` | `filename`
+* No renames, no extra host tools (systemctl/docker/git stay shell-composed)
+
 ## 0.10.0 — Operator profile (Canonical Core Loop)
 
 Opt-in **operator** profile for pure host execution power. Default **coding**

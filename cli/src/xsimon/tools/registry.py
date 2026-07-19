@@ -96,10 +96,7 @@ class ToolRegistry:
         self.register(
             ToolSpec(
                 name="read_file",
-                description=(
-                    "Read a UTF-8 text file from the workspace. "
-                    "Optional start_line/end_line (1-based). Default window 240 lines."
-                ),
+                description=read_file_mod.DESCRIPTION,
                 parameters=read_file_mod.SCHEMA,
                 executor=lambda a, w: read_file_mod.run(
                     ToolCall(id="", name="read_file", arguments_raw=""), a, w
@@ -110,10 +107,7 @@ class ToolRegistry:
         self.register(
             ToolSpec(
                 name="grep",
-                description=(
-                    "Search workspace text files with a regular expression. "
-                    "Returns workspace-relative paths and line numbers."
-                ),
+                description=grep_mod.DESCRIPTION,
                 parameters=grep_mod.SCHEMA,
                 executor=lambda a, w: grep_mod.run(
                     ToolCall(id="", name="grep", arguments_raw=""), a, w

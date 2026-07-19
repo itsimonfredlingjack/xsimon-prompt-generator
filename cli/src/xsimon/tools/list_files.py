@@ -1,4 +1,4 @@
-"""list_files — bounded recursive repository listing (via Workspace only)."""
+"""list_files — bounded repository listing (via Workspace only)."""
 
 from __future__ import annotations
 
@@ -18,11 +18,29 @@ SCHEMA: dict[str, Any] = {
     "properties": {
         "path": {
             "type": "string",
-            "description": "Optional subdirectory (workspace-relative). Default: workspace root.",
-        }
+            "description": "Workspace-relative directory. Default: .",
+        },
+        "recursive": {
+            "type": "boolean",
+            "description": "If false, list only this directory (no subdirs). Default true.",
+        },
+        "max_depth": {
+            "type": "integer",
+            "description": (
+                "Max directory depth below path (0 = this dir only). "
+                "Default: unlimited (still capped at 200 paths)."
+            ),
+            "minimum": 0,
+            "maximum": 64,
+        },
     },
     "additionalProperties": False,
 }
+
+DESCRIPTION = (
+    "List workspace files under path. Optional recursive/max_depth. "
+    "Returns relative paths, sorted, max 200."
+)
 
 
 def execute(
@@ -34,6 +52,20 @@ def execute(
 ) -> ToolResult:
     sub = args.get("path") or "."
     target = str(sub) if sub not in (None, "") else "."
+    recursive = True if args.get("recursive") is None else bool(args.get("recursive"))
+    max_depth_raw = args.get("max_depth")
+    if max_depth_raw is None:
+        max_depth = None  # unlimited (capped by max_paths); recursive=false → depth 0
+    else:
+        try:
+            max_depth = int(max_depth_raw)
+        except (TypeError, ValueError):
+            return make_error_result(
+                call,
+                status=ToolStatus.INVALID,
+                summary="max_depth must be an integer",
+                error_code="invalid_arguments",
+            )
 
     if permissions is not None:
         decision = permissions.evaluate_read("list_files", target if target != "." else ".")
@@ -49,6 +81,8 @@ def execute(
         paths, total, truncated, skipped = workspace.iter_files(
             under=target if target not in {".", ""} else ".",
             max_paths=MAX_PATHS,
+            max_depth=max_depth,
+            recursive=recursive,
         )
     except WorkspaceError as exc:
         if permissions is not None:
@@ -93,6 +127,8 @@ def execute(
         "total": total,
         "truncated": truncated,
         "skipped": skipped,
+        "recursive": recursive,
+        "max_depth": max_depth,
     }
     summary = f"Listed {included} of {total} files" + (" (truncated)" if truncated else "")
     return make_success_result(
@@ -110,10 +146,7 @@ def build_spec() -> ToolSpec:
 
     return ToolSpec(
         name="list_files",
-        description=(
-            "List files in the workspace (or a subdirectory). "
-            "Returns workspace-relative paths, sorted, bounded to 200 entries."
-        ),
+        description=DESCRIPTION,
         parameters=SCHEMA,
         executor=_exec,
         read_only=True,
