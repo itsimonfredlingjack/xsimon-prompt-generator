@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.10.6 — Operator micro few-shots (section 8)
+
+Concrete task traces as **tiny** operator-only examples — not full multi-turn dumps:
+
+* Operator system prompt: port `:8000` inspect + service restart→verify spine
+  (tool name `shell`; harness owns will-change text)
+* Same loop named for disk / docker / find / backup / update+restart
+* `docs/AGENTS.example.md`: machine-specific recipes (compose path, tar backup,
+  verify commands) so the global prompt stays short
+* Coding profile unchanged (no host-ops few-shots)
+
 ## 0.10.5 — Compaction atom bias (section 7)
 
 Section 7 production patterns are mostly already in place (single-threaded loop,

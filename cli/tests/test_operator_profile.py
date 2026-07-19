@@ -194,6 +194,23 @@ def test_operator_prompt_differs():
     assert "ruthless" not in op.lower()
 
 
+def test_operator_micro_examples_not_in_coding():
+    """Section 8: short operator few-shots only; coding stays clean."""
+    coding = build_system_prompt(profile="coding", tool_exposure="full", load_rules=False)
+    op = build_system_prompt(profile="operator", tool_exposure="full", load_rules=False)
+    assert "Micro-examples" in op
+    assert "ss -tlnp" in op
+    assert "will-change" in op  # harness owns ceremony; prompt says so
+    assert "run_shell" not in op  # real tool name is shell
+    assert "Micro-examples" not in coding
+    assert "ss -tlnp" not in coding
+    # Budget: micro block should stay small on 8K models
+    start = op.index("Micro-examples")
+    end = op.index("Available tools this turn")
+    micro = op[start:end]
+    assert len(micro) < 900, f"micro few-shots too large ({len(micro)} chars)"
+
+
 def test_looks_actionable_and_inspect_nudge():
     assert looks_actionable("install nginx and restart it")
     assert not looks_actionable("What is the capital of France?")

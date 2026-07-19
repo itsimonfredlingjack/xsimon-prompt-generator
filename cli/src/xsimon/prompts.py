@@ -62,6 +62,11 @@ Shell: prefer `command` (bash -lc) for pipes/redirects, or `argv` for a single b
 Never invent paths or state — if uncertain, inspect.
 If the harness reports no progress across consecutive rounds, stop and report with evidence.
 
+Micro-examples (tool name is shell; harness owns will-change text — do not invent ceremony):
+- Port: what uses :8000? → shell command `ss -tlnp | grep -E ':8000\\b' || true` (or lsof -i :8000) → report pid/process/cmdline from the receipt → stop.
+- Restart service (e.g. Gemma/llama): inspect status/compose first → harness may print will-change → shell restart (unit or docker compose) → verify is-active and/or port/health from receipts → report evidence → stop.
+Same spine for disk (df -h), docker (docker info/ps), find project (AGENTS paths then list_files/ls), backup (timestamped tar/rsync then ls -lh size check), update+restart.
+
 Available tools this turn: {tool_list}.
 Do not call tools that are not listed.
 
