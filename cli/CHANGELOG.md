@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.10.5 — Compaction atom bias (section 7)
+
+Section 7 production patterns are mostly already in place (single-threaded loop,
+risk tiers, AGENTS.md, operator verify). This release steals the one missing
+compressor habit:
+
+* **High-value atoms** (`tool_atoms.py`): path, command, exit_code, error line
+* **Tier-1 receipts** keep those atoms; drop raw stdout bodies
+* **Observation collapse** builds atom-biased one-liners (not first stdout line)
+* **Summaries** prefer Paths / Errors / Recent commands over dialogue prose
+* **Capsule shrink** drops decisions and old reads before changed paths;
+  never drops `unresolved_errors` for size
+
+No subagents, no Aider-style git engine, no always-on unrestricted coding shell.
+
 ## 0.10.4 — Context header, observation collapse, run_log (section 5)
 
 Wire section-5 memory engineering without a freestyle STATE.md brain:

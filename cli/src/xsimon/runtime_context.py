@@ -10,12 +10,16 @@ import time
 from typing import Any
 
 from xsimon.events import EventLedger
+from xsimon.tool_atoms import extract_tool_atoms, format_tool_observation
 
 # Collapse long tool payloads every N tool rounds or when content exceeds this
 DEFAULT_COLLAPSE_EVERY_N = 5
 DEFAULT_MAX_TOOL_CHARS = 900
 DEFAULT_KEEP_RECENT_TOOLS = 2
 DEFAULT_RECENT_SHELL = 3
+# High-value failures (nonzero exit / errors) get a slightly higher keep threshold
+# so the error line is less likely to be collapsed away mid-turn.
+DEFAULT_HIGH_VALUE_MAX_CHARS = 1400
 
 
 def build_runtime_context_block(
@@ -103,11 +107,14 @@ def collapse_old_tool_messages(
     *,
     keep_recent: int = DEFAULT_KEEP_RECENT_TOOLS,
     max_chars: int = DEFAULT_MAX_TOOL_CHARS,
+    high_value_max_chars: int = DEFAULT_HIGH_VALUE_MAX_CHARS,
     force: bool = False,
 ) -> tuple[list[dict[str, Any]], int]:
     """Replace long older tool-role payloads with tight observation JSON.
 
     Always keeps the last ``keep_recent`` tool messages intact.
+    Collapsed observations prefer path / exit / command / error over stdout.
+    High-value failures tolerate a slightly larger payload before collapse.
     Returns (new_messages, n_collapsed).
     """
     tool_indices = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
@@ -118,17 +125,27 @@ def collapse_old_tool_messages(
     out = [dict(m) for m in messages]
     collapsed = 0
     for i in tool_indices:
-        if i in protect and not force:
-            # Still collapse protected if extremely long and force
-            content = str(out[i].get("content") or "")
-            if len(content) <= max_chars * 3:
-                continue
         content = str(out[i].get("content") or "")
-        if len(content) <= max_chars:
+        atoms = extract_tool_atoms(content)
+        limit = high_value_max_chars if atoms.get("high_value") else max_chars
+        if i in protect and not force:
+            # Still collapse protected if extremely long
+            if len(content) <= max(limit, max_chars) * 3:
+                continue
+        if len(content) <= limit:
             continue
         obs = _observation_from_tool_content(content)
         out[i]["content"] = json.dumps(
-            {"observation": obs, "truncated_raw": True, "original_chars": len(content)},
+            {
+                "observation": obs,
+                "truncated_raw": True,
+                "original_chars": len(content),
+                "atoms": {
+                    k: atoms.get(k)
+                    for k in ("tool", "path", "command", "status", "exit_code", "error")
+                    if atoms.get(k) not in (None, "", "UNKNOWN", "tool")
+                },
+            },
             ensure_ascii=False,
         )
         collapsed += 1
@@ -142,34 +159,17 @@ def should_collapse_by_turns(tool_calls_executed: int, *, every_n: int = DEFAULT
 
 
 def _observation_from_tool_content(content: str) -> str:
-    """Best-effort one-line observation from tool JSON or text."""
-    content = content.strip()
+    """Atom-biased one-line observation from tool JSON or text."""
+    content = (content or "").strip()
+    if not content:
+        return "(empty)"
     try:
         data = json.loads(content)
-        if isinstance(data, dict):
-            if data.get("observation"):
-                return str(data["observation"])[:400]
-            parts: list[str] = []
-            if "exit_code" in data:
-                parts.append(f"exit={data.get('exit_code')}")
-            if data.get("status"):
-                parts.append(str(data["status"]))
-            if data.get("summary"):
-                parts.append(str(data["summary"])[:200])
-            elif data.get("command"):
-                parts.append(str(data["command"])[:120])
-            stdout = str(data.get("stdout") or "")
-            if stdout and len(parts) < 3:
-                parts.append(stdout.strip().splitlines()[0][:120] if stdout.strip() else "")
-            if parts:
-                return " · ".join(p for p in parts if p)[:400]
-            if data.get("ok") is True:
-                return f"ok truncated tool result keys={list(data)[:6]}"
+        if isinstance(data, dict) and data.get("observation") and data.get("truncated_raw"):
+            return str(data["observation"])[:400]
     except (json.JSONDecodeError, TypeError, ValueError):
         pass
-    # Plain text
-    first = content.splitlines()[0] if content else ""
-    return (first[:200] + ("…" if len(content) > 200 else "")) or "(empty)"
+    return format_tool_observation(extract_tool_atoms(content))
 
 
 def append_run_log(
