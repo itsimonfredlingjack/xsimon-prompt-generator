@@ -27,19 +27,25 @@ from xsimon.ui.mascot import (
 from xsimon.ui.metrics import RedrawMetrics, UiPreferences
 from xsimon.ui.queue import UiEventQueue, UiUpdate, UiUpdateKind
 from xsimon.ui.renderables import (
-    format_cell,
-    format_committed_history,
-    format_live,
+    format_cell_fragments,
+    format_committed_history_fragments,
+    format_live_fragments,
+    fragments_to_text,
     shortcuts_help,
+    trim_fragments_lines,
     use_color,
     use_unicode,
 )
 from xsimon.ui.shell import (
     detect_git_branch,
     format_home_workspace,
+    format_home_workspace_fragments,
     format_shell_footer,
+    format_shell_footer_fragments,
     format_working_header,
+    format_working_header_fragments,
     format_workspace_bar,
+    format_workspace_bar_fragments,
     is_home_state,
 )
 from xsimon.ui.state import (
@@ -618,13 +624,28 @@ class InteractivePresentation:
             self._context_label = label or ""
             self._shell_cache = None
 
+    def _home_kwargs(self) -> dict[str, Any]:
+        mstate = map_status_to_mascot_state(
+            status=self.state.status.value,
+            busy=self.state.busy,
+            awaiting_confirmation=self.state.awaiting_confirmation,
+        )
+        return {
+            "model": self.state.model_label,
+            "workspace": self.state.workspace_label or None,
+            "branch": self._branch_label,
+            "mode": self.state.mode,
+            "online": self.state.online,
+            "width": self._terminal_width,
+            "unicode": self._mascot.variant.value == "unicode",
+            "density": self.state.density,
+            "context_label": self._context_label,
+            "mascot_state": mstate,
+            "mascot_variant": self._mascot.variant,
+        }
+
     def _home_text(self) -> str:
         with self._lock:
-            mstate = map_status_to_mascot_state(
-                status=self.state.status.value,
-                busy=self.state.busy,
-                awaiting_confirmation=self.state.awaiting_confirmation,
-            )
             key = (
                 "home",
                 self.state.model_label,
@@ -636,53 +657,73 @@ class InteractivePresentation:
                 self.unicode,
                 self.state.density,
                 self._context_label,
-                mstate.value,
+                self.state.status.value,
+                self.state.busy,
+                self.state.awaiting_confirmation,
                 self._mascot.variant.value,
             )
-            if self._shell_cache_key == key and self._shell_cache is not None:
+            if self._shell_cache_key == key and isinstance(self._shell_cache, str):
                 return self._shell_cache
-            text = format_home_workspace(
-                model=self.state.model_label,
-                workspace=self.state.workspace_label or None,
-                branch=self._branch_label,
-                mode=self.state.mode,
-                online=self.state.online,
-                width=self._terminal_width,
-                unicode=self._mascot.variant.value == "unicode",
-                density=self.state.density,
-                context_label=self._context_label,
-                mascot_state=mstate,
-                mascot_variant=self._mascot.variant,
-            )
+            text = format_home_workspace(**self._home_kwargs())
             self._shell_cache_key = key
             self._shell_cache = text
             return text
 
+    def _home_fragments(self) -> Any:
+        with self._lock:
+            key = (
+                "home_frags",
+                self.state.model_label,
+                self.state.workspace_label,
+                self._branch_label,
+                self.state.mode,
+                self.state.online,
+                self._terminal_width,
+                self.unicode,
+                self.state.density,
+                self._context_label,
+                self.state.status.value,
+                self.state.busy,
+                self.state.awaiting_confirmation,
+                self._mascot.variant.value,
+                self.color,
+            )
+            if self._shell_cache_key == key and isinstance(self._shell_cache, list):
+                return self._shell_cache
+            frags = format_home_workspace_fragments(**self._home_kwargs())
+            self._shell_cache_key = key
+            self._shell_cache = frags
+            return frags
+
+    def _working_header_kwargs(self) -> dict[str, Any]:
+        meta = self.state.status_meta or {}
+        ctx = str(meta.get("ctx") or self._context_label or "")
+        approval = str(meta.get("approval") or "ask")
+        session_state = ""
+        st = self.state.status.value if self.state.status else ""
+        if self.state.awaiting_confirmation:
+            session_state = "awaiting approval"
+        elif self.state.busy and st:
+            session_state = st.lower()
+        return {
+            "model": self.state.model_label,
+            "workspace": self.state.workspace_label or None,
+            "branch": self._branch_label,
+            "online": self.state.online,
+            "mode": self.state.mode,
+            "width": self._terminal_width,
+            "unicode": self.unicode,
+            "context_label": ctx,
+            "approval": approval,
+            "session_state": session_state,
+        }
+
     def _working_header_text(self) -> str:
         with self._lock:
-            meta = self.state.status_meta or {}
-            ctx = str(meta.get("ctx") or self._context_label or "")
-            approval = str(meta.get("approval") or "ask")
-            session_state = ""
-            st = self.state.status.value if self.state.status else ""
-            if self.state.awaiting_confirmation:
-                session_state = "awaiting approval"
-            elif self.state.busy and st:
-                session_state = st.lower()
-            return format_working_header(
-                model=self.state.model_label,
-                workspace=self.state.workspace_label or None,
-                branch=self._branch_label,
-                online=self.state.online,
-                mode=self.state.mode,
-                width=self._terminal_width,
-                unicode=self.unicode,
-                context_label=ctx,
-                approval=approval,
-                session_state=session_state,
-            )
+            return format_working_header(**self._working_header_kwargs())
 
-    def _history_text(self) -> str:
+    def _history_fragments(self) -> Any:
+        """Main surface as prompt_toolkit FormattedText fragments (semantic color)."""
         t0 = time.perf_counter()
         with self._lock:
             self.metrics.render_passes += 1
@@ -690,26 +731,32 @@ class InteractivePresentation:
 
             if self.state.transcript_open:
                 cells = self.state.all_cells_for_transcript()
-                parts = [
-                    format_cell(
-                        c,
-                        unicode=self.unicode,
-                        density=self.state.density,
-                        selected=c.cell_id == self.state.selected_cell_id,
-                        show_timestamps=self.state.show_timestamps,
-                    )
-                    for c in cells
+                frags: list[Any] = [
+                    ("class:text.muted", "── transcript ──"),
                 ]
-                text = "── transcript ──\n" + "\n\n".join(parts)
-                if not parts:
-                    text = "── transcript (empty) ──"
+                if not cells:
+                    frags.append(("", "\n"))
+                    frags.append(("class:text.muted", "── transcript (empty) ──"))
+                else:
+                    for c in cells:
+                        frags.append(("", "\n\n"))
+                        frags.extend(
+                            format_cell_fragments(
+                                c,
+                                unicode=self.unicode,
+                                density=self.state.density,
+                                selected=c.cell_id == self.state.selected_cell_id,
+                                show_timestamps=self.state.show_timestamps,
+                            )
+                        )
             elif home:
-                # Designed idle workspace — not an empty conversation void
-                text = self._home_text()
+                frags = list(self._home_fragments())
             else:
-                header = self._working_header_text()
-                # Filter pure system notices from live view when real work exists
-                committed = format_committed_history(
+                frags = list(
+                    format_working_header_fragments(**self._working_header_kwargs())
+                )
+                frags.append(("", "\n\n"))
+                committed = format_committed_history_fragments(
                     self.state,
                     unicode=self.unicode,
                     width=self._terminal_width,
@@ -718,43 +765,58 @@ class InteractivePresentation:
                     color_depth=self._color_depth,
                     metrics=self.metrics,
                 )
-                live = format_live(self.state, unicode=self.unicode)
+                if committed:
+                    frags.extend(committed)
+                live = format_live_fragments(self.state, unicode=self.unicode)
                 if self.state.active_cell is not None:
                     self.metrics.active_cell_renders += 1
-                parts_l = [header, ""]
-                if committed:
-                    parts_l.append(committed)
                 if live:
-                    parts_l.append(live)
+                    if committed:
+                        frags.append(("", "\n\n"))
+                    frags.extend(live)
                 if self.state.new_activity_while_scrolled:
-                    parts_l.append("↓ new activity below")
-                text = "\n".join(parts_l).rstrip()
+                    frags.append(("", "\n"))
+                    frags.append(("class:accent", "↓ new activity below"))
 
-            if self._scroll_offset > 0 and text and not home:
-                all_lines = text.splitlines()
-                cut = min(self._scroll_offset, max(0, len(all_lines) - 1))
-                if cut:
-                    text = "\n".join(all_lines[:-cut])
+            if self._scroll_offset > 0 and frags and not home:
+                frags = trim_fragments_lines(
+                    frags, drop_trailing_lines=self._scroll_offset
+                )
+            if not frags:
+                frags = list(self._home_fragments())
             self.metrics.record_render_ms((time.perf_counter() - t0) * 1000.0)
-            return text or self._home_text()
+            return frags
 
-    def _workspace_bar_text(self) -> str:
+    def _history_text(self) -> str:
+        """Plain-text history (tests / diagnostics). Interactive uses fragments."""
+        return fragments_to_text(self._history_fragments())
+
+    def _workspace_bar_text(self) -> Any:
         with self._lock:
             meta = self.state.status_meta or {}
             approval = str(meta.get("approval") or "")
             ctx = str(meta.get("ctx") or self._context_label or "")
-            return format_workspace_bar(
-                workspace=self.state.workspace_label or None,
-                branch=self._branch_label,
-                context_label=ctx,
-                mode=self.state.mode,
-                width=self._terminal_width,
-                unicode=self.unicode,
-                approval=approval,
-            )
+            kwargs = {
+                "workspace": self.state.workspace_label or None,
+                "branch": self._branch_label,
+                "context_label": ctx,
+                "mode": self.state.mode,
+                "width": self._terminal_width,
+                "unicode": self.unicode,
+                "approval": approval,
+            }
+            if self.color:
+                return format_workspace_bar_fragments(**kwargs)
+            return format_workspace_bar(**kwargs)
 
-    def _status_text(self) -> str:
+    def _status_text(self) -> Any:
         with self._lock:
+            if self.color:
+                return format_shell_footer_fragments(
+                    self.state,
+                    unicode=self.unicode,
+                    home=is_home_state(self.state),
+                )
             return format_shell_footer(
                 self.state,
                 unicode=self.unicode,
@@ -791,7 +853,7 @@ class InteractivePresentation:
 
     def _build_layout(self) -> Layout:
         history_control = FormattedTextControl(
-            lambda: self._history_text(),
+            lambda: self._history_fragments(),
             focusable=False,
             show_cursor=False,
         )

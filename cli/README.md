@@ -1,13 +1,14 @@
-# xsimon Signal Console (0.9.1)
+# xsimon Signal Console (0.9.2)
 
 Local llama.cpp agent CLI for a single operator: chat, read tools, approval-gated
 edits, controlled validation commands, sessions, context compaction, optional
 Docker sandbox isolation, and a high-performance **Signal Console** terminal UI.
 
-**Package version `0.9.1`** keeps the 0.9 Signal Console identity and adds
-optional model-facing tool exposure modes, clearer transcript labels, operator
-status truth, streaming markdown stability, and tool-history sanitization.
-Default `tool_exposure=full` preserves previous tool visibility.
+**Package version `0.9.2`** colors the interactive transcript by role (brand,
+success, warning, error) via prompt_toolkit themes. Also includes optional
+tool exposure modes, transcript labels, operator status, and history sanitization.
+Default `tool_exposure=full` preserves previous tool visibility. Use
+`/theme xsimon|system|mono` or `--theme`.
 
 ## Features
 

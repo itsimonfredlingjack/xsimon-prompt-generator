@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.9.2 — Semantic color in Signal Console
+
+Transcript, home shell, and working header now use **prompt_toolkit style
+fragments** mapped to the existing theme tokens (cyan brand, green success,
+amber approval, coral error, muted labels). Content is no longer unstyled
+default white in interactive mode.
+
+* `format_cell_fragments` — single source for plain + colored cell render
+* Diff `+`/`-` lines use `diff.added` / `diff.removed`
+* `/theme xsimon|system|mono` still applies; `NO_COLOR` forces mono
+* Sessions/events never store ANSI or FormattedText
+
 ## 0.9.1 — 1.0 research follow-through
 
 Polish and reliability work derived from the 1.0 research pass. Default

@@ -6,6 +6,7 @@ Presentation-only. No semantic authority. Does not introduce a second render loo
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from xsimon import __version__
 from xsimon.ui.cells import CellKind
@@ -389,6 +390,82 @@ def format_composer_placeholder(*, home: bool, awaiting: bool, busy: bool) -> st
     if home:
         return "Ask xsimon to inspect, change, or validate something…"
     return "Steer xsimon or enter the next task…"
+
+
+def _home_line_style(line: str, _i: int) -> str:
+    """Semantic styles for home-shell lines (presentation only)."""
+    s = line.strip()
+    if not s:
+        return ""
+    if "LOCAL" in s and "OFFLINE" not in s:
+        return "class:status.success"
+    if "OFFLINE" in s:
+        return "class:status.error"
+    if s.startswith("xsimon /") or "xsimon /" in s:
+        return "class:brand"
+    # Brand lockup / mascot rows often include the signal mark or "xsimon"
+    if "xsimon" in s.lower() and ("Local coding" in s or s.startswith("xsimon") or "▰" in s or "o-o" in s):
+        return "class:brand"
+    if s in {"WORKSPACE", "START A TASK", "TIP"}:
+        return "class:text.muted"
+    if s.startswith("›") or s.startswith(">"):
+        return "class:accent"
+    if s.startswith("TIP") or s == "TIP":
+        return "class:text.muted"
+    # Mascot body / art — secondary so it does not shout
+    if any(ch in s for ch in "▄█▀╱╲◇◆│┐└╴╝╚\\|/#"):
+        return "class:accent"
+    return "class:text.primary"
+
+
+def format_home_workspace_fragments(**kwargs: Any) -> list[tuple[str, str]]:
+    """Colored home shell for interactive mode."""
+    from xsimon.ui.renderables import style_plain_lines
+
+    text = format_home_workspace(**kwargs)
+    return style_plain_lines(text, line_style=_home_line_style)
+
+
+def format_working_header_fragments(**kwargs: Any) -> list[tuple[str, str]]:
+    """Colored working header + operator status."""
+    from xsimon.ui.renderables import style_plain_lines
+
+    text = format_working_header(**kwargs)
+    online = bool(kwargs.get("online", True))
+
+    def _style(line: str, i: int) -> str:
+        if i == 0:
+            return "class:brand"
+        if "OFFLINE" in line or (not online and "LOCAL" not in line):
+            return "class:status.error"
+        if "awaiting" in line.lower() or "approval" in line.lower():
+            return "class:status.warning"
+        if "LOCAL" in line:
+            return "class:status.success"
+        return "class:text.secondary"
+
+    return style_plain_lines(text, line_style=_style)
+
+
+def format_workspace_bar_fragments(**kwargs: Any) -> list[tuple[str, str]]:
+    from xsimon.ui.renderables import style_plain_lines
+
+    text = format_workspace_bar(**kwargs)
+    return style_plain_lines(text, default_style="class:text.secondary")
+
+
+def format_shell_footer_fragments(
+    state: UIState,
+    *,
+    unicode: bool = True,
+    home: bool = False,
+) -> list[tuple[str, str]]:
+    from xsimon.ui.renderables import style_plain_lines
+
+    text = format_shell_footer(state, unicode=unicode, home=home)
+    if state.awaiting_confirmation:
+        return style_plain_lines(text, default_style="class:status.warning")
+    return style_plain_lines(text, default_style="class:footer")
 
 
 def detect_git_branch(workspace: str | Path | None) -> str:
