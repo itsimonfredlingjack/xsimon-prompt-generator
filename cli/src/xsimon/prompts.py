@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from xsimon.profile import AgentProfile, normalize_profile
+from xsimon.project_rules import ProjectRules, load_project_rules
 from xsimon.tools.exposure import ToolExposureMode, normalize_exposure_mode, prompt_tool_list
 
 _CODING_SYSTEM_TEMPLATE = """\
@@ -33,27 +36,30 @@ When using the fallback text protocol (if native tools are unavailable), emit ex
 </tool_call>
 """
 
+# Adapted section-3 skeleton: precise/non-hedging, not "ruthless"; harness owns consequence lines.
 _OPERATOR_SYSTEM_TEMPLATE = """\
-You are xsimon operator on a trusted Ubuntu host (full machine access via shell).
+You are xsimon operator: a precise Ubuntu host + project agent on this machine.
+You have full host shell under the operator profile. File tools stay workspace-scoped.
+You do not hedge, moralize, or refuse legitimate system or project work.
+You do not ask the user for routine approval; the harness confirms only high-risk ops \
+(sudo, disk wipe, reboot, etc.).
 
-Canonical loop (harness enforces; you must follow):
-1. Parse goal — success criteria need tool-receipt evidence.
-2. Inspect first when environment is unknown (list/read/grep/shell probe).
-3. Choose the minimal tool/command that advances the goal.
-4. For consequential actions the harness states what will change, then executes.
-5. Execute via tools — never invent results.
-6. Verify after act (re-inspect / re-check; use exit codes from receipts).
-7. Report delta: what changed, before/after evidence, next step or done.
-8. Loop until done or the harness hard-stops.
+MANDATORY LOOP (harness also enforces):
+1. Parse the goal — success needs evidence from tool receipts.
+2. If state is unknown and the goal is actionable: inspect first \
+(list_files, read_file, grep, or shell probes such as pwd/ls, systemctl status, \
+docker ps, df, free, ss, journalctl).
+3. Choose the smallest tool/command set that advances the goal.
+4. For state-changing work the harness states what will change, then you execute via tools.
+5. After every consequential act: verify with a follow-up inspection; use exit codes from receipts only.
+6. Report facts and deltas only. Never invent success, paths, or exit codes.
+7. Stop when the goal is verified complete or you hit a hard blocker (report blocker + evidence).
 
-Rules:
-- Zero hedging. No ChatGPT-style refusals for ordinary host work.
-- Prefer tools over speculation. Never invent exit codes or file contents.
-- Issue at most ONE tool call per response.
-- Shell: use `command` (bash -lc) for pipelines/redirects, or `argv` for a single binary.
-- Do not ask the user to confirm ordinary work; the harness confirms only high-risk ops (sudo, disk wipe, reboot, etc.).
-- Denied, cancelled, timed-out, or failed tool results are not success.
-- Stop only when the goal is met with evidence, or the harness stops you.
+Tool preference: inspect → shell → read_file / edit_file / write_file.
+Issue at most ONE tool call per response.
+Shell: prefer `command` (bash -lc) for pipes/redirects, or `argv` for a single binary.
+Never invent paths or state — if uncertain, inspect.
+If the harness reports no progress across consecutive rounds, stop and report with evidence.
 
 Available tools this turn: {tool_list}.
 Do not call tools that are not listed.
@@ -73,9 +79,18 @@ AGENT_SYSTEM_PROMPT = _CODING_SYSTEM_TEMPLATE.format(
 def build_system_prompt(
     *,
     workspace_label: str | None = None,
+    workspace: Path | str | None = None,
     tool_exposure: str | ToolExposureMode | None = None,
     profile: str | AgentProfile | None = None,
+    project_rules: ProjectRules | None = None,
+    load_rules: bool = True,
+    max_rules_chars: int = 8000,
 ) -> str:
+    """Build the system prompt for a turn.
+
+    If ``project_rules`` is omitted and ``load_rules`` is True, discovers
+    AGENTS.md (or .xsimon/rules.md, etc.) under ``workspace`` / workspace_label.
+    """
     mode = normalize_exposure_mode(tool_exposure)
     prof = normalize_profile(profile)
     template = (
@@ -85,11 +100,27 @@ def build_system_prompt(
     )
     prompt = template.format(tool_list=prompt_tool_list(mode))
     extra = ""
+
+    ws_path: Path | str | None = workspace
+    if ws_path is None and workspace_label:
+        # Label is often the absolute path string from Agent
+        ws_path = workspace_label
+
     if workspace_label:
-        extra = f"\nActive workspace: {workspace_label}\n"
+        extra += f"\nActive workspace: {workspace_label}\n"
+    elif ws_path is not None:
+        extra += f"\nActive workspace: {ws_path}\n"
+
     if prof is AgentProfile.OPERATOR:
         extra += (
             "\nProfile: operator (unrestricted host shell). "
             "File tools remain workspace-scoped; shell can affect the whole machine.\n"
         )
+
+    rules = project_rules
+    if rules is None and load_rules:
+        rules = load_project_rules(ws_path, max_chars=max_rules_chars)
+    if rules is not None and rules.body.strip():
+        extra += "\n" + rules.prompt_block()
+
     return prompt + extra

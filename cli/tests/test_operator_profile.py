@@ -185,12 +185,13 @@ def test_coding_rejects_command_string(tmp_path: Path):
 
 
 def test_operator_prompt_differs():
-    coding = build_system_prompt(profile="coding", tool_exposure="full")
-    op = build_system_prompt(profile="operator", tool_exposure="full")
+    coding = build_system_prompt(profile="coding", tool_exposure="full", load_rules=False)
+    op = build_system_prompt(profile="operator", tool_exposure="full", load_rules=False)
     assert "coding assistant" in coding.lower() or "local coding" in coding.lower()
     assert "operator" in op.lower()
-    assert "Canonical loop" in op or "inspect" in op.lower()
+    assert "MANDATORY LOOP" in op or "inspect" in op.lower()
     assert "package installation" in coding.lower()
+    assert "ruthless" not in op.lower()
 
 
 def test_looks_actionable_and_inspect_nudge():

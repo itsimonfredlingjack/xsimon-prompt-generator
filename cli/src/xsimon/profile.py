@@ -116,7 +116,7 @@ def presets_for(profile: AgentProfile | str | None) -> ProfilePresets:
             sandbox_mode="off",
             max_rounds=32,
             max_tool_calls=48,
-            max_no_progress_rounds=6,
+            max_no_progress_rounds=8,
             max_wall_seconds=1800.0,
             max_shell_timeout=1800,
             permission_policy=dict(_OPERATOR_POLICY),

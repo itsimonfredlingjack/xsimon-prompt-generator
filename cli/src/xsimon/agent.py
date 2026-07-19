@@ -244,6 +244,7 @@ class Agent:
                     "role": "system",
                     "content": build_system_prompt(
                         workspace_label=str(self.workspace.root),
+                        workspace=self.workspace.root,
                         tool_exposure=self.tool_exposure,
                         profile=self.profile,
                     ),

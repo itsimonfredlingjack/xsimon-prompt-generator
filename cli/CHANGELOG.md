@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.10.2 — Operator prompt skeleton + AGENTS.md injection
+
+Section 3 (system prompt): copy-adapt, not wholesale paste.
+
+* Operator system prompt: precise host agent, MANDATORY LOOP, no hedging;
+  harness still owns consequence lines (no dual “Consequential:” ceremony)
+* Real tool names only (`shell`, not `run_shell`); no fictional wrappers
+* **Project rules injection**: `AGENTS.md`, `.xsimon/AGENTS.md`,
+  `.xsimon/rules.md`, or `CLAUDE.md` (first hit), else
+  `~/.config/xsimon/AGENTS.md` — truncated, text-only
+* Operator `max_no_progress_rounds` raised to **8** (matches skeleton)
+* Example: `cli/docs/AGENTS.example.md`
+
 ## 0.10.1 — Minimal tool surface polish (section 2)
 
 Keep six tools; improve reliability for 12B-class models.

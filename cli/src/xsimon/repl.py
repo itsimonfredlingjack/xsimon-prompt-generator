@@ -223,6 +223,7 @@ def _run_interactive(
                     "role": "system",
                     "content": build_system_prompt(
                         workspace_label=str(workspace.root),
+                        workspace=workspace.root,
                         tool_exposure=getattr(
                             client.config.model, "tool_exposure", "full"
                         ),
@@ -473,6 +474,7 @@ def _run_plain_loop(
                     "role": "system",
                     "content": build_system_prompt(
                         workspace_label=str(workspace.root),
+                        workspace=workspace.root,
                         tool_exposure=getattr(
                             client.config.model, "tool_exposure", "full"
                         ),
@@ -493,6 +495,7 @@ def _run_plain_loop(
                     "role": "system",
                     "content": build_system_prompt(
                         workspace_label=str(workspace.root),
+                        workspace=workspace.root,
                         tool_exposure=getattr(
                             client.config.model, "tool_exposure", "full"
                         ),
