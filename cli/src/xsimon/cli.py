@@ -117,6 +117,16 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--profile",
+        dest="profile",
+        choices=["coding", "operator"],
+        default=None,
+        help=(
+            "Execution profile: coding (default, safe allowlist) or operator "
+            "(unrestricted host shell + harness inspect→act→verify loop)."
+        ),
+    )
+    parser.add_argument(
         "--workspace",
         dest="workspace",
         type=Path,
@@ -210,6 +220,7 @@ def _cli_overrides(args: argparse.Namespace) -> dict:
         "max_retries": args.max_retries,
         "tool_mode": args.tool_mode,
         "tool_exposure": getattr(args, "tool_exposure", None),
+        "profile": getattr(args, "profile", None),
         "sandbox_mode": getattr(args, "sandbox_mode", None),
         "sandbox_backend": getattr(args, "sandbox_backend", None),
         "ui_theme": getattr(args, "ui_theme", None),
@@ -520,6 +531,7 @@ def _cmd_oneshot_agent(
         workspace,
         tool_mode=client.config.model.tool_mode,
         tool_exposure=getattr(client.config.model, "tool_exposure", "full"),
+        profile=getattr(client.config, "profile", "coding"),
         interactive=sys.stdin.isatty(),
         presentation=ui,
         confirmation=ui,

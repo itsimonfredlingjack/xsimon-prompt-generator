@@ -716,6 +716,7 @@ class InteractivePresentation:
             "context_label": ctx,
             "approval": approval,
             "session_state": session_state,
+            "profile": getattr(self.state, "profile", "coding") or "coding",
         }
 
     def _working_header_text(self) -> str:

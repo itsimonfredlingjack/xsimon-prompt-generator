@@ -29,6 +29,7 @@ DEFAULT_REQUEST_TIMEOUT_SECONDS = 120.0
 DEFAULT_MAX_RETRIES = 2
 DEFAULT_TOOL_MODE = "native_with_fallback"
 DEFAULT_TOOL_EXPOSURE = "full"
+DEFAULT_PROFILE = "coding"
 
 USER_CONFIG_PATH = Path.home() / ".config" / "xsimon" / "config.toml"
 WORKSPACE_CONFIG_NAME = ".xsimon.toml"
@@ -37,6 +38,7 @@ VALID_TOOL_MODES = frozenset({"native", "fallback", "native_with_fallback"})
 VALID_TOOL_EXPOSURE = frozenset(
     {"full", "explore", "edit", "write", "verify", "read_only"}
 )
+VALID_PROFILES = frozenset({"coding", "operator"})
 
 ENV_MAP: dict[str, str] = {
     "base_url": "XSIMON_BASE_URL",
@@ -50,6 +52,7 @@ ENV_MAP: dict[str, str] = {
     "tool_mode": "XSIMON_TOOL_MODE",
     "tool_exposure": "XSIMON_TOOL_EXPOSURE",
     "workspace": "XSIMON_WORKSPACE",
+    "profile": "XSIMON_PROFILE",
 }
 
 VALID_SANDBOX_MODES = frozenset({"auto", "required", "off"})
@@ -153,6 +156,8 @@ class Config:
     session: SessionConfig = SessionConfig()
     context: ContextConfig = ContextConfig()
     sandbox: SandboxConfig = SandboxConfig()
+    # coding (default, safe) | operator (unrestricted host + harness loop)
+    profile: str = DEFAULT_PROFILE
 
     @property
     def base_url(self) -> str:
@@ -461,8 +466,9 @@ def load_file_config(
     dict[str, Any],
     dict[str, Any],
     dict[str, Any],
+    str | None,
 ]:
-    """Return model, workspace_hint, workspace_settings, ui, session, context, sandbox."""
+    """Return model, workspace_hint, workspace_settings, ui, session, context, sandbox, profile."""
     data = _load_toml(path)
     model_raw: dict[str, Any] = {}
     ws_settings: dict[str, Any] = {}
@@ -470,6 +476,7 @@ def load_file_config(
     session_settings: dict[str, Any] = {}
     context_settings: dict[str, Any] = {}
     sandbox_settings: dict[str, Any] = {}
+    profile: str | None = None
     if "model" in data:
         if not isinstance(data["model"], dict):
             raise ConfigError(f"[model] must be a table in {path}")
@@ -492,9 +499,13 @@ def load_file_config(
         if not isinstance(data["sandbox"], dict):
             raise ConfigError(f"[sandbox] must be a table in {path}")
         sandbox_settings = _parse_sandbox_section(data["sandbox"], source=str(path))
+    if "profile" in data and data["profile"] is not None:
+        if not isinstance(data["profile"], str):
+            raise ConfigError(f"profile must be a string in {path}")
+        profile = data["profile"].strip().lower()
     top_known = {f.name for f in fields(ModelConfig)}
     for key, value in data.items():
-        if key in {"model", "workspace", "ui", "session", "context", "sandbox"}:
+        if key in {"model", "workspace", "ui", "session", "context", "sandbox", "profile"}:
             continue
         if key in top_known:
             model_raw[key] = value
@@ -517,6 +528,7 @@ def load_file_config(
         session_settings,
         context_settings,
         sandbox_settings,
+        profile,
     )
 
 
@@ -524,7 +536,7 @@ def load_env_overrides(env: Mapping[str, str] | None = None) -> dict[str, Any]:
     env = env if env is not None else os.environ
     raw: dict[str, Any] = {}
     for field_name, env_name in ENV_MAP.items():
-        if field_name == "workspace":
+        if field_name in {"workspace", "profile"}:
             continue
         if env_name in env and env[env_name] != "":
             raw[field_name] = env[env_name]
@@ -558,6 +570,8 @@ def load_config(
     session_cfg = SessionConfig()
     context_cfg = ContextConfig()
     sandbox_cfg = SandboxConfig()
+    profile = DEFAULT_PROFILE
+    sandbox_mode_explicit = False
 
     # 5 → already defaults
     # 4 user config
@@ -570,6 +584,7 @@ def load_config(
             user_sess,
             user_ctx,
             user_sbx,
+            user_profile,
         ) = load_file_config(user_path)
         model = _merge_model(model, user_model)
         if user_ws_settings:
@@ -582,6 +597,10 @@ def load_config(
             context_cfg = replace(context_cfg, **user_ctx)
         if user_sbx:
             sandbox_cfg = replace(sandbox_cfg, **user_sbx)
+            if "mode" in user_sbx:
+                sandbox_mode_explicit = True
+        if user_profile:
+            profile = user_profile
         if resolved_workspace is None and user_ws is not None:
             resolved_workspace = user_ws.expanduser().resolve()
 
@@ -597,6 +616,7 @@ def load_config(
                 file_sess,
                 file_ctx,
                 file_sbx,
+                file_profile,
             ) = load_file_config(ws_file)
             model = _merge_model(model, ws_model)
             if file_ws_settings:
@@ -609,10 +629,16 @@ def load_config(
                 context_cfg = replace(context_cfg, **file_ctx)
             if file_sbx:
                 sandbox_cfg = replace(sandbox_cfg, **file_sbx)
+                if "mode" in file_sbx:
+                    sandbox_mode_explicit = True
+            if file_profile:
+                profile = file_profile
 
     # 2 environment
     env_model = load_env_overrides(env)
     model = _merge_model(model, env_model)
+    if env.get("XSIMON_PROFILE"):
+        profile = env["XSIMON_PROFILE"].strip().lower()
     if env.get("XSIMON_FOLLOW_INTERNAL_SYMLINKS") is not None:
         val = env["XSIMON_FOLLOW_INTERNAL_SYMLINKS"].strip().lower()
         if val in {"1", "true", "yes", "on"}:
@@ -673,6 +699,7 @@ def load_config(
                 f"XSIMON_SANDBOX_MODE must be auto|required|off, got {mode!r}"
             )
         sandbox_cfg = replace(sandbox_cfg, mode=mode)
+        sandbox_mode_explicit = True
     if env.get("XSIMON_SANDBOX_BACKEND"):
         backend = env["XSIMON_SANDBOX_BACKEND"].strip().lower()
         if backend not in VALID_SANDBOX_BACKENDS:
@@ -733,6 +760,7 @@ def load_config(
                     f"sandbox mode must be auto|required|off, got {mode!r}"
                 )
             sandbox_cfg = replace(sandbox_cfg, mode=mode)
+            sandbox_mode_explicit = True
         if "sandbox_backend" in clean:
             backend = str(clean["sandbox_backend"]).strip().lower()
             if backend not in VALID_SANDBOX_BACKENDS:
@@ -741,6 +769,12 @@ def load_config(
                     f"{sorted(VALID_SANDBOX_BACKENDS)}, got {backend!r}"
                 )
             sandbox_cfg = replace(sandbox_cfg, backend=backend)
+        if "profile" in clean:
+            profile = str(clean["profile"]).strip().lower()
+
+    # Operator preset: sandbox off unless user explicitly set sandbox mode
+    if profile == "operator" and not sandbox_mode_explicit and sandbox_cfg.mode == "auto":
+        sandbox_cfg = replace(sandbox_cfg, mode="off")
 
     # Hard invariant
     ws_cfg = replace(ws_cfg, allow_external_reads=False)
@@ -766,6 +800,10 @@ def load_config(
         raise ConfigError(
             f"tool_exposure must be one of {sorted(VALID_TOOL_EXPOSURE)}, "
             f"got {model.tool_exposure!r}"
+        )
+    if profile not in VALID_PROFILES:
+        raise ConfigError(
+            f"profile must be one of {sorted(VALID_PROFILES)}, got {profile!r}"
         )
     if ui_cfg.mode not in {"auto", "interactive", "plain"}:
         raise ConfigError(f"ui.mode invalid: {ui_cfg.mode!r}")
@@ -818,4 +856,5 @@ def load_config(
         session=session_cfg,
         context=context_cfg,
         sandbox=sandbox_cfg,
+        profile=profile,
     )

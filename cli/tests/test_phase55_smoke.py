@@ -119,5 +119,7 @@ def test_shell_schema_unchanged():
     assert schema["type"] == "object"
     assert "argv" in schema["properties"]
     assert schema["additionalProperties"] is False
-    assert "command" not in schema["properties"]
+    # operator host policy adds optional `command` (bash -lc); still no env/sandbox
+    assert set(schema["properties"].keys()) <= {"argv", "cwd", "timeout_seconds", "command"}
     assert "env" not in schema["properties"]
+    assert "sandbox" not in schema["properties"]

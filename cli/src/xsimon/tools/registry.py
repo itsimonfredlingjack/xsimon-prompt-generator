@@ -171,8 +171,25 @@ class ToolRegistry:
         """Model-facing schemas, optionally filtered by exposure mode.
 
         Backend registry is unchanged — only the list sent to the model shrinks.
+        Shell schema/description adapt to host vs strict policy when execution is set.
         """
-        all_tools = [self._tools[n].openai_tool() for n in sorted(self._tools)]
+        host = bool(getattr(self.execution, "is_host_policy", False))
+        all_tools: list[dict[str, Any]] = []
+        for n in sorted(self._tools):
+            if n == "shell":
+                policy = "host" if host else "strict"
+                all_tools.append(
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "shell",
+                            "description": shell_mod.description_for_policy(policy),
+                            "parameters": shell_mod.schema_for_policy(policy),
+                        },
+                    }
+                )
+            else:
+                all_tools.append(self._tools[n].openai_tool())
         if exposure is None:
             return all_tools
         return filter_openai_tools(all_tools, exposure)
@@ -228,7 +245,15 @@ class ToolRegistry:
                 retryable=False,
             )
 
-        args, err, _raw_used = parse_tool_arguments(call.arguments_raw, spec.parameters)
+        # Shell: validate against policy-aware schema so operator `command` is accepted.
+        parse_schema = spec.parameters
+        if call.name == "shell":
+            host = bool(getattr(exec_svc, "is_host_policy", False)) if exec_svc else False
+            if exec_svc is None:
+                host = False
+            parse_schema = shell_mod.schema_for_policy("host" if host else "strict")
+
+        args, err, _raw_used = parse_tool_arguments(call.arguments_raw, parse_schema)
         if err is not None or args is None:
             return make_error_result(
                 call,

@@ -210,6 +210,7 @@ def _run_interactive(
             workspace,
             tool_mode=client.config.model.tool_mode,
             tool_exposure=getattr(client.config.model, "tool_exposure", "full"),
+            profile=getattr(client.config, "profile", "coding"),
             interactive=True,
         )
         ctrl = _ensure_session(workspace)
@@ -225,6 +226,7 @@ def _run_interactive(
                         tool_exposure=getattr(
                             client.config.model, "tool_exposure", "full"
                         ),
+                        profile=getattr(client.config, "profile", "coding"),
                     ),
                 }
             ]
@@ -456,6 +458,7 @@ def _run_plain_loop(
             workspace,
             tool_mode=client.config.model.tool_mode,
             tool_exposure=getattr(client.config.model, "tool_exposure", "full"),
+            profile=getattr(client.config, "profile", "coding"),
             interactive=True,
             confirm_input=read if not hasattr(presentation, "request_confirmation") else None,
             presentation=presentation,
@@ -473,6 +476,7 @@ def _run_plain_loop(
                         tool_exposure=getattr(
                             client.config.model, "tool_exposure", "full"
                         ),
+                        profile=getattr(client.config, "profile", "coding"),
                     ),
                 }
             ]
@@ -492,6 +496,7 @@ def _run_plain_loop(
                         tool_exposure=getattr(
                             client.config.model, "tool_exposure", "full"
                         ),
+                        profile=getattr(client.config, "profile", "coding"),
                     ),
                 }
             ]
@@ -527,7 +532,17 @@ def _run_plain_loop(
             bind_agent_context(agent, sess_box[0])
 
     phase = "agent" if agent_enabled else "chat"
+    profile = str(getattr(client.config, "profile", "coding") or "coding")
     presentation.show_info(f"xsimon Phase 6 ({phase}) — type /help for commands.")
+    if profile == "operator":
+        from xsimon.profile import OPERATOR_RISK_BANNER
+
+        presentation.show_info(OPERATOR_RISK_BANNER)
+    if hasattr(presentation, "state"):
+        try:
+            presentation.state.profile = profile  # type: ignore[attr-defined]
+        except Exception:
+            pass
 
     try:
         health = client.check_health()
@@ -540,9 +555,10 @@ def _run_plain_loop(
                 health.model_ids[0] if health.model_ids else "(undiscovered)"
             )
             ws = f" workspace={workspace.root}" if workspace else ""
-            presentation.show_info(f"Ready. model={model}{ws}")
+            presentation.show_info(f"Ready. model={model}{ws} profile={profile}")
             if hasattr(presentation, "state"):
                 presentation.state.model_label = model  # type: ignore[attr-defined]
+                presentation.state.profile = profile  # type: ignore[attr-defined]
     except XsimonError as exc:
         presentation.show_error(str(exc))
 

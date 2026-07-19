@@ -225,6 +225,7 @@ def format_operator_status(
     session_state: str = "",
     width: int = 80,
     unicode: bool = True,
+    profile: str = "coding",
 ) -> str:
     """Thin operator truth line: LOCAL · model · ctx · repo · branch · approval · state.
 
@@ -233,6 +234,10 @@ def format_operator_status(
     model_s = shorten_model_name(model) if model else "model?"
     ws = compact_workspace(workspace)
     local = "LOCAL" if online else "OFFLINE"
+    if str(profile).lower() == "operator":
+        local = "OPERATOR · HOST"
+        if not online:
+            local = "OPERATOR · OFFLINE"
     parts: list[str] = [local, model_s]
     if context_label:
         parts.append(context_label if context_label.startswith("ctx") else f"ctx {context_label}")
@@ -276,6 +281,7 @@ def format_working_header(
     context_label: str = "",
     approval: str = "ask",
     session_state: str = "",
+    profile: str = "coding",
 ) -> str:
     """Compact identity chrome once conversation work has started.
 
@@ -285,7 +291,14 @@ def format_working_header(
     face = face_mark(unicode=unicode)
     left = f"  {face}─ xsimon" if unicode else f"  {face}- xsimon"
     sym = get_symbols(unicode=unicode)
-    local = f"{sym.ready} LOCAL" if online else f"{sym.failed} OFFLINE"
+    if str(profile).lower() == "operator":
+        local = (
+            f"{sym.failed} OPERATOR · HOST"
+            if not online
+            else f"{sym.decision} OPERATOR · HOST"
+        )
+    else:
+        local = f"{sym.ready} LOCAL" if online else f"{sym.failed} OFFLINE"
     if width < 48:
         return f"{left}  {local}"
 
@@ -296,10 +309,11 @@ def format_working_header(
         online=online,
         mode=mode,
         context_label=context_label,
-        approval=approval,
+        approval=approval if str(profile).lower() != "operator" else "auto*",
         session_state=session_state,
         width=max(20, width - len(left) - 3),
         unicode=unicode,
+        profile=profile,
     )
     # Prefer status as the primary truth; keep brand mark on the left
     if width >= 64:
@@ -436,8 +450,10 @@ def format_working_header_fragments(**kwargs: Any) -> list[tuple[str, str]]:
     def _style(line: str, i: int) -> str:
         if i == 0:
             return "class:brand"
-        if "OFFLINE" in line or (not online and "LOCAL" not in line):
+        if "OFFLINE" in line or (not online and "LOCAL" not in line and "OPERATOR" not in line):
             return "class:status.error"
+        if "OPERATOR" in line or "HOST" in line:
+            return "class:status.warning"
         if "awaiting" in line.lower() or "approval" in line.lower():
             return "class:status.warning"
         if "LOCAL" in line:

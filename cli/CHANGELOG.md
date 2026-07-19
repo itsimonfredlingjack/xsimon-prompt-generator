@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.10.0 — Operator profile (Canonical Core Loop)
+
+Opt-in **operator** profile for pure host execution power. Default **coding**
+profile is unchanged (safe allowlist, confirm-on-write, hard blocks).
+
+### Profile switch
+
+* `--profile coding|operator`, `XSIMON_PROFILE`, or top-level `profile` in TOML
+* Operator banner: unrestricted host shell risk notice
+* Working chrome shows `OPERATOR · HOST` (warning color)
+
+### Host shell (operator only)
+
+* Shell policy `host`: docker, network, installers, git mutation, bash `-lc`
+* `command` string argument → `bash -lc` (pipelines/redirects)
+* Short high-risk list still **CONFIRM**: sudo/privilege, mkfs/wipefs, reboot,
+  `dd` to `/dev/*`, `rm -rf /`
+* File tools remain workspace-scoped; shell can affect the whole machine
+* Sandbox defaults to `off` under operator (user may still force `required`)
+* Higher limits: 32 rounds, 48 tools, 1800s wall / shell timeout
+
+### Harness-owned loop
+
+* Goal open with success criteria seed
+* Inspect-first nudge for actionable goals when environment unknown
+* Explicit `will change:` consequence lines before auto execute
+* Verify-after-act nudge after consequential tools
+* Operator delta report (goal, criteria, receipts, next/done)
+
+### Coding isolation
+
+* Existing hard blocks, confirmations, and argv-only shell unchanged by default
+
 ## 0.9.2 — Semantic color in Signal Console
 
 Transcript, home shell, and working header now use **prompt_toolkit style

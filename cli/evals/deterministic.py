@@ -127,6 +127,7 @@ def _case_chat_registry() -> CaseResult:
 
 
 def _case_native_tool_schema() -> CaseResult:
+    # Coding schema must remain argv-only (operator host schema is separate).
     from xsimon.tools import shell as shell_mod
 
     schema = shell_mod.SCHEMA

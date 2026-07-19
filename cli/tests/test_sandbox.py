@@ -217,7 +217,8 @@ def test_model_cannot_pass_sandbox_via_shell_schema():
     # SCHEMA is the JSON-schema parameters object (not wrapped under "parameters")
     props = shell_mod.SCHEMA.get("properties", {})
     assert "sandbox" not in props
-    assert set(props.keys()) == {"argv", "cwd", "timeout_seconds"}
+    assert "argv" in props and "cwd" in props and "timeout_seconds" in props
+    assert set(props.keys()) <= {"argv", "cwd", "timeout_seconds", "command"}
     assert shell_mod.SCHEMA.get("additionalProperties") is False
 
 

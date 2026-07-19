@@ -24,7 +24,9 @@ from xsimon.command_policy import (
     MIN_TIMEOUT,
     CommandClass,
     CommandClassification,
+    ShellPolicyMode,
     classify_command,
+    max_timeout_for_policy,
     resolve_executable,
     validate_argv_shape,
 )
@@ -294,17 +296,28 @@ class ExecutionService:
         permissions: PermissionEngine | None = None,
         ledger: EventLedger | None = None,
         sandbox: SandboxConfig | None = None,
+        shell_policy: str | ShellPolicyMode = ShellPolicyMode.STRICT,
     ) -> None:
         self.workspace = workspace
         self.permissions = permissions
         self.ledger = ledger if ledger is not None else EventLedger()
         self.sandbox = sandbox if sandbox is not None else SandboxConfig()
+        if isinstance(shell_policy, ShellPolicyMode):
+            self.shell_policy = shell_policy
+        else:
+            self.shell_policy = ShellPolicyMode(
+                str(shell_policy or ShellPolicyMode.STRICT.value).lower()
+            )
         self._pending: dict[str, PendingCommand] = {}
         self._last_result: CommandResult | None = None
 
     @property
     def last_result(self) -> CommandResult | None:
         return self._last_result
+
+    @property
+    def is_host_policy(self) -> bool:
+        return self.shell_policy is ShellPolicyMode.HOST
 
     def prepare(
         self,
@@ -320,9 +333,13 @@ class ExecutionService:
             cwd=cwd,
             timeout_seconds=timeout_seconds,
             tool_call_id=call.id,
+            shell_policy=self.shell_policy.value,
         )
 
-        shape = validate_argv_shape(argv)
+        try:
+            shape = validate_argv_shape(argv, policy_mode=self.shell_policy)
+        except TypeError:
+            shape = validate_argv_shape(argv)
         if shape:
             self.ledger.append("command.blocked", reason=shape, argv=list(argv))
             return make_error_result(
@@ -341,21 +358,27 @@ class ExecutionService:
                 summary="timeout_seconds must be an integer",
                 error_code="INVALID_TIMEOUT",
             )
-        if timeout < MIN_TIMEOUT or timeout > MAX_TIMEOUT:
+        max_to = max_timeout_for_policy(self.shell_policy)
+        if timeout < MIN_TIMEOUT or timeout > max_to:
             return make_error_result(
                 call,
                 status=ToolStatus.INVALID,
-                summary=f"timeout_seconds must be {MIN_TIMEOUT}..{MAX_TIMEOUT}",
+                summary=f"timeout_seconds must be {MIN_TIMEOUT}..{max_to}",
                 error_code="INVALID_TIMEOUT",
             )
 
-        classification = classify_command(argv)
+        try:
+            classification = classify_command(argv, policy_mode=self.shell_policy)
+        except TypeError:
+            # Test doubles may still use the old single-arg signature.
+            classification = classify_command(argv)
         self.ledger.append(
             "command.classified",
             category=classification.category.value,
             reason=classification.reason,
             allowed=classification.allowed,
             argv=list(argv),
+            shell_policy=self.shell_policy.value,
         )
         if classification.is_blocked:
             self.ledger.append(
@@ -408,7 +431,13 @@ class ExecutionService:
             )
 
         exe_name = argv[0]
-        exe_path = resolve_executable(exe_name)
+        if self.is_host_policy and ("/" in exe_name or "\\" in exe_name):
+            exe_path = exe_name if Path(exe_name).is_file() else None
+            if exe_path is None:
+                # still try PATH basename
+                exe_path = resolve_executable(Path(exe_name).name)
+        else:
+            exe_path = resolve_executable(exe_name)
         if not exe_path:
             self.ledger.append(
                 "command.blocked",
@@ -565,9 +594,18 @@ class ExecutionService:
                 matched_grant_id = None
 
             return _D()
+        # High-risk host commands force privilege-escalation confirm path.
+        category = ActionCategory.SHELL
+        risk_reason = None
+        if prepared.classification.category is CommandClass.HOST_HIGH_RISK:
+            category = ActionCategory.PRIVILEGE_ESCALATION
+            risk_reason = prepared.classification.reason
+        elif prepared.classification.category is CommandClass.HOST_PRIVILEGE:
+            category = ActionCategory.PRIVILEGE_ESCALATION
+            risk_reason = prepared.classification.reason
         # Target binds the exact command fingerprint for narrow grants.
         return self.permissions.evaluate(
-            ActionCategory.SHELL,
+            category,
             "shell",
             f"cmd:{prepared.fingerprint}",
             metadata={
@@ -576,7 +614,9 @@ class ExecutionService:
                 "cwd": prepared.cwd_relative,
                 "classification": prepared.classification.category.value,
                 "timeout": prepared.timeout_seconds,
+                "shell_policy": self.shell_policy.value,
             },
+            risk_reason=risk_reason,
         )
 
     def register_pending(
@@ -612,7 +652,13 @@ class ExecutionService:
                 summary="Workspace identity mismatch",
                 termination=ProcessTermination.FAILED_TO_START,
             )
-        if prepared.classification.category in BLOCKED_CLASSES:
+        # Host-policy classes are allowed even if they share naming with blocked strict classes.
+        if (
+            not self.is_host_policy
+            and prepared.classification.category in BLOCKED_CLASSES
+        ) or (
+            self.is_host_policy and not prepared.classification.allowed
+        ):
             return self._fail_result(
                 prepared,
                 status="DENIED",

@@ -10,12 +10,19 @@
 
 It is **not** a multi-tenant service and is **not** a kernel sandbox.
 
-## Hard blocks (product)
+## Profiles
+
+* **coding** (default): confined workspace tools; allowlisted shell; hard blocks as below.
+* **operator** (opt-in only: `--profile operator` / `XSIMON_PROFILE=operator`): unrestricted
+  host shell for a trusted single-user machine. High-risk ops (sudo, disk wipe, reboot, …)
+  still require confirmation. Never enable operator by default on shared systems.
+
+## Hard blocks (product — coding profile)
 
 The following are never exposed as model-visible tools and cannot be enabled by
-configuration:
+configuration under the default **coding** profile:
 
-* unrestricted OS shell (`shell=True`, pipelines, redirection);
+* unrestricted OS shell (`shell=True` as a Python flag; coding uses argv only);
 * package installation tools;
 * network fetch tools (`curl`, `wget`, …) as allowed executables;
 * Docker / container control;
@@ -23,13 +30,14 @@ configuration:
 * destructive Git mutation as allowed policy;
 * MCP, subagents, cloud persistence.
 
-The model-facing tool named `shell` accepts structured `argv` only and runs
-with `subprocess` **`shell=False`**.
+The model-facing tool named `shell` runs with `subprocess` **`shell=False`**.
+Under **operator**, `bash -lc` argv (or a `command` string normalized to that) is
+allowed; coding still rejects shell interpreters and the `command` field.
 
 ## Confirmation
 
-* Mutations (`edit_file`, `write_file`) require explicit user approval.
-* Commands require explicit user approval unless a narrow process-lifetime grant matches.
+* **coding:** Mutations (`edit_file`, `write_file`) and shell require explicit user approval.
+* **operator:** writes/shell auto; only the short high-risk list confirms.
 * There is **no** production `--yes` / `--force` / accept-all bypass.
 * After session resume, pending actions require **fresh** confirmation; old confirmation IDs and grants are not restored as authority.
 

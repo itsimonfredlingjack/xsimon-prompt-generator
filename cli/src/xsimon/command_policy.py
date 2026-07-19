@@ -6,13 +6,24 @@ import os
 import re
 from dataclasses import dataclass
 from enum import StrEnum
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath  # Path used for exe basename / host abs paths
 
 
 class CommandClass(StrEnum):
     VALIDATION = "VALIDATION"
     READ_ONLY_INSPECTION = "READ_ONLY_INSPECTION"
     BUILD = "BUILD"
+    # Host-policy (operator) advisory classes — allowed unless high-risk confirm.
+    HOST_GENERAL = "HOST_GENERAL"
+    HOST_NETWORK = "HOST_NETWORK"
+    HOST_INSTALL = "HOST_INSTALL"
+    HOST_DOCKER = "HOST_DOCKER"
+    HOST_PRIVILEGE = "HOST_PRIVILEGE"
+    HOST_SHELL = "HOST_SHELL"
+    HOST_FS_MUTATION = "HOST_FS_MUTATION"
+    HOST_GIT = "HOST_GIT"
+    HOST_INSPECTION = "HOST_INSPECTION"
+    HOST_HIGH_RISK = "HOST_HIGH_RISK"
     BLOCKED_NETWORK = "BLOCKED_NETWORK"
     BLOCKED_INSTALL = "BLOCKED_INSTALL"
     BLOCKED_PRIVILEGE = "BLOCKED_PRIVILEGE"
@@ -22,6 +33,13 @@ class CommandClass(StrEnum):
     BLOCKED_SHELL = "BLOCKED_SHELL"
     BLOCKED_INTERPRETER = "BLOCKED_INTERPRETER"
     BLOCKED_UNKNOWN = "BLOCKED_UNKNOWN"
+
+
+class ShellPolicyMode(StrEnum):
+    """strict = coding allowlist; host = unrestricted (operator profile)."""
+
+    STRICT = "strict"
+    HOST = "host"
 
 
 BLOCKED_CLASSES = frozenset(
@@ -256,8 +274,83 @@ MAX_ARG_LEN = 4096
 MAX_COMBINED_ARGV = 16384
 MIN_TIMEOUT = 1
 MAX_TIMEOUT = 300
+MAX_TIMEOUT_HOST = 1800
 DEFAULT_TIMEOUT = 60
 MAX_PREVIEW_CHARS = 4000
+
+# High-risk under host policy: still executable but CONFIRM required.
+HIGH_RISK_EXECS = frozenset(
+    {
+        "sudo",
+        "doas",
+        "pkexec",
+        "su",
+        "mkfs",
+        "mkfs.ext4",
+        "mkfs.xfs",
+        "mkfs.btrfs",
+        "mkfs.vfat",
+        "wipefs",
+        "reboot",
+        "shutdown",
+        "poweroff",
+        "halt",
+        "init",
+    }
+)
+
+_HIGH_RISK_CMD_RE = re.compile(
+    r"(?:^|[;&|`]|\b)"
+    r"(?:"
+    r"sudo\b|doas\b|pkexec\b|"
+    r"mkfs(?:\.\w+)?\b|wipefs\b|"
+    r"(?:reboot|shutdown|poweroff|halt)\b|"
+    r"dd\s+.*\bof=/dev/|"
+    r"rm\s+(-[a-zA-Z]*r[a-zA-Z]*f|-rf|-fr)\s+/(?:\s|$)|"
+    r"mkfs\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_HOST_INSPECT_EXECS = frozenset(
+    {
+        "ls",
+        "pwd",
+        "whoami",
+        "id",
+        "uname",
+        "hostname",
+        "df",
+        "du",
+        "free",
+        "ps",
+        "top",
+        "cat",
+        "head",
+        "tail",
+        "wc",
+        "which",
+        "type",
+        "echo",
+        "printenv",
+        "env",
+        "git",
+        "systemctl",
+        "docker",
+        "podman",
+        "ip",
+        "ss",
+        "true",
+        "false",
+        "test",
+        "stat",
+        "file",
+        "find",
+        "grep",
+        "rg",
+        "tree",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -314,8 +407,11 @@ def _arg_has_external_path(arg: str) -> bool:
     return False
 
 
-def validate_argv_shape(argv: list[str]) -> str | None:
+def validate_argv_shape(
+    argv: list[str], *, policy_mode: str | ShellPolicyMode = ShellPolicyMode.STRICT
+) -> str | None:
     """Return error code or None if shape is OK."""
+    host = str(policy_mode) in {ShellPolicyMode.HOST.value, "host"}
     if not argv:
         return "EMPTY_ARGV"
     if len(argv) > MAX_ARGV:
@@ -326,14 +422,29 @@ def validate_argv_shape(argv: list[str]) -> str | None:
             return "ARGV_NOT_STRINGS"
         if "\x00" in a:
             return "NUL_BYTE"
-        if len(a) > MAX_ARG_LEN:
+        # Host shell strings (bash -lc) may be long; still cap combined size.
+        limit = MAX_ARG_LEN * 4 if host else MAX_ARG_LEN
+        if len(a) > limit:
             return "ARG_TOO_LONG"
         combined += len(a)
-    if combined > MAX_COMBINED_ARGV:
+    combined_limit = MAX_COMBINED_ARGV * 4 if host else MAX_COMBINED_ARGV
+    if combined > combined_limit:
         return "ARGV_TOO_LONG"
     exe = argv[0]
     if not exe:
         return "EMPTY_EXECUTABLE"
+    if host:
+        # Allow bare names or absolute paths under common bin dirs.
+        if "/" in exe or "\\" in exe:
+            p = PurePosixPath(exe.replace("\\", "/"))
+            if ".." in p.parts:
+                return "EXECUTABLE_PATH_NOT_ALLOWED"
+            # absolute path executables OK in host mode
+            if not str(p).startswith("/"):
+                return "EXECUTABLE_PATH_NOT_ALLOWED"
+        elif exe in {".", ".."} or exe.startswith("."):
+            return "EXECUTABLE_PATH_NOT_ALLOWED"
+        return None
     if "/" in exe or "\\" in exe:
         return "EXECUTABLE_PATH_NOT_ALLOWED"
     if exe in {".", ".."} or exe.startswith("."):
@@ -348,9 +459,164 @@ def validate_args_paths(argv: list[str]) -> str | None:
     return None
 
 
-def classify_command(argv: list[str]) -> CommandClassification:
+def max_timeout_for_policy(policy_mode: str | ShellPolicyMode) -> int:
+    if str(policy_mode) in {ShellPolicyMode.HOST.value, "host"}:
+        return MAX_TIMEOUT_HOST
+    return MAX_TIMEOUT
+
+
+def is_high_risk_command(argv: list[str]) -> tuple[bool, str]:
+    """Return (high_risk, reason) for host-policy confirmation gate."""
+    if not argv:
+        return False, ""
+    exe = Path(argv[0]).name if ("/" in argv[0] or "\\" in argv[0]) else argv[0]
+    exe_l = exe.lower()
+    if exe_l in HIGH_RISK_EXECS or exe_l.startswith("mkfs"):
+        return True, f"high-risk executable: {exe}"
+    if exe_l == "dd":
+        joined = " ".join(argv)
+        if re.search(r"\bof=/dev/", joined, re.IGNORECASE):
+            return True, "dd write to block device"
+    # bash/sh -c / -lc payloads
+    if exe_l in SHELL_EXECS or exe_l in {"bash", "sh", "dash", "zsh"}:
+        cmd = _shell_payload(argv)
+        if cmd and _HIGH_RISK_CMD_RE.search(cmd):
+            return True, "high-risk shell payload"
+    # Scan full argv join as fallback
+    joined = " ".join(argv)
+    if _HIGH_RISK_CMD_RE.search(joined):
+        return True, "high-risk command pattern"
+    return False, ""
+
+
+def _shell_payload(argv: list[str]) -> str:
+    """Extract command string from bash -lc / sh -c style argv."""
+    if len(argv) < 2:
+        return ""
+    flags_with_arg = {"-c", "-lc", "-cl"}
+    i = 1
+    while i < len(argv):
+        a = argv[i]
+        if a in flags_with_arg:
+            return argv[i + 1] if i + 1 < len(argv) else ""
+        if a.startswith("-") and "c" in a[1:] and a not in {"--"}:
+            # e.g. -lc already handled; -cFoo unlikely
+            if i + 1 < len(argv):
+                return argv[i + 1]
+        if a == "--":
+            return " ".join(argv[i + 1 :])
+        if not a.startswith("-"):
+            break
+        i += 1
+    return ""
+
+
+def classify_command(
+    argv: list[str],
+    *,
+    policy_mode: str | ShellPolicyMode = ShellPolicyMode.STRICT,
+) -> CommandClassification:
+    """Classify argv independently of the model.
+
+    strict (default/coding): unknown → BLOCK.
+    host (operator): almost everything allowed; high-risk tagged for CONFIRM.
+    """
+    mode = ShellPolicyMode(str(policy_mode)) if not isinstance(policy_mode, ShellPolicyMode) else policy_mode
+    if mode is ShellPolicyMode.HOST:
+        return _classify_command_host(argv)
+    return _classify_command_strict(argv)
+
+
+def _classify_command_host(argv: list[str]) -> CommandClassification:
+    shape_err = validate_argv_shape(argv, policy_mode=ShellPolicyMode.HOST)
+    if shape_err:
+        return CommandClassification(
+            CommandClass.BLOCKED_UNKNOWN, shape_err, allowed=False
+        )
+
+    high, high_reason = is_high_risk_command(argv)
+    if high:
+        return CommandClassification(
+            CommandClass.HOST_HIGH_RISK, high_reason, allowed=True
+        )
+
+    exe_raw = argv[0]
+    exe = Path(exe_raw).name if ("/" in exe_raw or "\\" in exe_raw) else exe_raw
+    exe_l = exe.lower()
+    args = argv[1:]
+
+    if exe_l in PRIVILEGE_EXECS:
+        return CommandClassification(
+            CommandClass.HOST_PRIVILEGE, f"privilege executable: {exe}", True
+        )
+    # Inspection-first for common read-only host probes
+    if exe_l in {"systemctl", "docker", "podman"} and args:
+        sub = args[0]
+        if sub in {
+            "status",
+            "is-active",
+            "is-enabled",
+            "show",
+            "list-units",
+            "ps",
+            "images",
+            "inspect",
+            "logs",
+            "version",
+            "info",
+        }:
+            return CommandClassification(
+                CommandClass.HOST_INSPECTION, f"{exe} {sub}", True
+            )
+    if exe_l in NETWORK_EXECS:
+        return CommandClassification(
+            CommandClass.HOST_NETWORK, f"network executable: {exe}", True
+        )
+    if exe_l in INSTALL_EXECS:
+        return CommandClassification(
+            CommandClass.HOST_INSTALL, f"install executable: {exe}", True
+        )
+    if exe_l in DOCKER_EXECS:
+        return CommandClassification(
+            CommandClass.HOST_DOCKER, f"container executable: {exe}", True
+        )
+    if exe_l in FS_MUTATION_EXECS:
+        return CommandClassification(
+            CommandClass.HOST_FS_MUTATION, f"filesystem mutation: {exe}", True
+        )
+    if exe_l in SHELL_EXECS or exe_l in {"bash", "sh", "dash", "zsh", "fish"}:
+        return CommandClassification(
+            CommandClass.HOST_SHELL, f"host shell: {exe}", True
+        )
+    if exe_l == "git":
+        if args and args[0] in GIT_READONLY_SUBCOMMANDS:
+            return CommandClassification(
+                CommandClass.HOST_INSPECTION, f"git {args[0]}", True
+            )
+        return CommandClassification(CommandClass.HOST_GIT, "git mutation/other", True)
+    if exe_l in VALIDATION_EXECS:
+        return CommandClassification(CommandClass.VALIDATION, f"validation: {exe}", True)
+    if exe_l in _HOST_INSPECT_EXECS and exe_l not in {
+        "systemctl",
+        "docker",
+        "podman",
+        "env",
+    }:
+        return CommandClassification(
+            CommandClass.HOST_INSPECTION, f"inspection: {exe}", True
+        )
+    if exe_l in {"true", "false", "echo", "pwd", "whoami", "id", "uname"}:
+        return CommandClassification(
+            CommandClass.HOST_INSPECTION, f"inspection: {exe}", True
+        )
+    return CommandClassification(
+        CommandClass.HOST_GENERAL, f"host command: {exe}", True
+    )
+
+
+def _classify_command_strict(argv: list[str]) -> CommandClassification:
     """Classify argv independently of the model. Unknown → BLOCK."""
-    shape_err = validate_argv_shape(argv)
+    shape_err = validate_argv_shape(argv, policy_mode=ShellPolicyMode.STRICT)
     if shape_err:
         return CommandClassification(
             CommandClass.BLOCKED_UNKNOWN, shape_err, allowed=False

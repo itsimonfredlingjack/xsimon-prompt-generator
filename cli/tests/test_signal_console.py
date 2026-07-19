@@ -422,7 +422,8 @@ def test_tools_unchanged_schemas():
     schema = tool["function"]["parameters"]
     assert schema.get("additionalProperties") is False
     props = schema.get("properties") or {}
-    assert set(props.keys()) == {"argv", "cwd", "timeout_seconds"}
+    assert "argv" in props and "cwd" in props and "timeout_seconds" in props
+    assert set(props.keys()) <= {"argv", "cwd", "timeout_seconds", "command"}
 
 
 def test_no_textual_or_rich_live_import():

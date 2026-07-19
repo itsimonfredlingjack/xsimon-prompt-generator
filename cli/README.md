@@ -1,24 +1,25 @@
-# xsimon Signal Console (0.9.2)
+# xsimon Signal Console (0.10.0)
 
 Local llama.cpp agent CLI for a single operator: chat, read tools, approval-gated
 edits, controlled validation commands, sessions, context compaction, optional
 Docker sandbox isolation, and a high-performance **Signal Console** terminal UI.
 
-**Package version `0.9.2`** colors the interactive transcript by role (brand,
-success, warning, error) via prompt_toolkit themes. Also includes optional
-tool exposure modes, transcript labels, operator status, and history sanitization.
-Default `tool_exposure=full` preserves previous tool visibility. Use
-`/theme xsimon|system|mono` or `--theme`.
+**Package version `0.10.0`** adds an opt-in **operator profile** with unrestricted
+host shell and a harness-owned inspect → act → verify loop. Default remains the
+safe **coding** profile. Interactive transcript is colored by role via themes
+(`/theme xsimon|system|mono`).
 
 ## Features
 
 * **Signal Console** interactive workspace (`--ui auto|interactive|plain`)
 * signal-flow grammar: ready · active · step · decision · verified · failed
 * tools: `list_files`, `read_file`, `grep`, `edit_file`, `write_file`, `shell`
+* **profiles**: `--profile coding` (default) | `operator` (host power + core loop)
 * **tool exposure modes** for 8K budgets: `--tool-exposure full|explore|edit|write|verify|read_only`
-* `shell` is **structured argv**, `shell=False` — not an OS shell
-* workspace confinement and sensitive-path blocks
-* mutation and command confirmation (no production `--yes`)
+* coding: `shell` is **structured argv**, `shell=False` — not an OS shell
+* operator: host shell via `argv` or `command` (`bash -lc`); high-risk still confirms
+* workspace confinement and sensitive-path blocks (file tools always workspace-scoped)
+* mutation and command confirmation in coding mode (no production `--yes`)
 * sessions: `/save`, `/sessions`, `--resume`, `xsimon sessions`
 * context compaction: `/compact` (full transcript preserved)
 * optional least-privilege Docker / bwrap sandbox for approved shell commands
@@ -51,7 +52,8 @@ xsimon --version
 xsimon --health
 xsimon -p "Hello"                    # agent one-shot (plain UI)
 xsimon --no-agent -p "Hello"         # plain chat
-xsimon                               # interactive Signal Console
+xsimon                               # interactive Signal Console (coding profile)
+xsimon --profile operator            # host shell + inspect→act→verify loop
 xsimon --ui plain
 xsimon --theme mono --density compact
 xsimon --alternate-screen never
@@ -59,6 +61,15 @@ xsimon --animations off
 xsimon sessions
 xsimon --resume sess_…
 ```
+
+### Profiles
+
+| Profile | When | Shell | Approvals |
+|---------|------|-------|-----------|
+| `coding` (default) | Everyday repo work | Argv allowlist only | Writes/shell confirm |
+| `operator` | Trusted host ops | Full host (`bash -lc`, docker, install, network) | Auto except high-risk (sudo, disk wipe, reboot, …) |
+
+Operator is **opt-in only**. Env: `XSIMON_PROFILE=operator`. Config: `profile = "operator"`.
 
 ### Slash commands
 

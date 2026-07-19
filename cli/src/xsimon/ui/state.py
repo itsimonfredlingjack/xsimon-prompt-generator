@@ -78,6 +78,7 @@ class UIState:
     model_label: str = ""
     workspace_label: str = ""
     online: bool = True
+    profile: str = "coding"  # coding | operator (presentation only)
     follow_bottom: bool = True
     new_activity_while_scrolled: bool = False
     busy: bool = False

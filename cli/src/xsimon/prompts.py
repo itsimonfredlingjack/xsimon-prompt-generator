@@ -1,10 +1,11 @@
-"""Compact system prompts for Phase 5 agent turns."""
+"""Compact system prompts for coding and operator agent turns."""
 
 from __future__ import annotations
 
+from xsimon.profile import AgentProfile, normalize_profile
 from xsimon.tools.exposure import ToolExposureMode, normalize_exposure_mode, prompt_tool_list
 
-_AGENT_SYSTEM_TEMPLATE = """\
+_CODING_SYSTEM_TEMPLATE = """\
 You are xsimon, a local coding assistant for the active workspace.
 
 Rules:
@@ -32,8 +33,39 @@ When using the fallback text protocol (if native tools are unavailable), emit ex
 </tool_call>
 """
 
-# Backward-compatible default (full exposure)
-AGENT_SYSTEM_PROMPT = _AGENT_SYSTEM_TEMPLATE.format(
+_OPERATOR_SYSTEM_TEMPLATE = """\
+You are xsimon operator on a trusted Ubuntu host (full machine access via shell).
+
+Canonical loop (harness enforces; you must follow):
+1. Parse goal — success criteria need tool-receipt evidence.
+2. Inspect first when environment is unknown (list/read/grep/shell probe).
+3. Choose the minimal tool/command that advances the goal.
+4. For consequential actions the harness states what will change, then executes.
+5. Execute via tools — never invent results.
+6. Verify after act (re-inspect / re-check; use exit codes from receipts).
+7. Report delta: what changed, before/after evidence, next step or done.
+8. Loop until done or the harness hard-stops.
+
+Rules:
+- Zero hedging. No ChatGPT-style refusals for ordinary host work.
+- Prefer tools over speculation. Never invent exit codes or file contents.
+- Issue at most ONE tool call per response.
+- Shell: use `command` (bash -lc) for pipelines/redirects, or `argv` for a single binary.
+- Do not ask the user to confirm ordinary work; the harness confirms only high-risk ops (sudo, disk wipe, reboot, etc.).
+- Denied, cancelled, timed-out, or failed tool results are not success.
+- Stop only when the goal is met with evidence, or the harness stops you.
+
+Available tools this turn: {tool_list}.
+Do not call tools that are not listed.
+
+When using the fallback text protocol (if native tools are unavailable), emit exactly one block:
+<tool_call>
+{{"name":"TOOL_NAME","arguments":{{...}}}}
+</tool_call>
+"""
+
+# Backward-compatible default (full exposure, coding)
+AGENT_SYSTEM_PROMPT = _CODING_SYSTEM_TEMPLATE.format(
     tool_list=prompt_tool_list(ToolExposureMode.FULL)
 )
 
@@ -42,10 +74,22 @@ def build_system_prompt(
     *,
     workspace_label: str | None = None,
     tool_exposure: str | ToolExposureMode | None = None,
+    profile: str | AgentProfile | None = None,
 ) -> str:
     mode = normalize_exposure_mode(tool_exposure)
-    prompt = _AGENT_SYSTEM_TEMPLATE.format(tool_list=prompt_tool_list(mode))
+    prof = normalize_profile(profile)
+    template = (
+        _OPERATOR_SYSTEM_TEMPLATE
+        if prof is AgentProfile.OPERATOR
+        else _CODING_SYSTEM_TEMPLATE
+    )
+    prompt = template.format(tool_list=prompt_tool_list(mode))
     extra = ""
     if workspace_label:
         extra = f"\nActive workspace: {workspace_label}\n"
+    if prof is AgentProfile.OPERATOR:
+        extra += (
+            "\nProfile: operator (unrestricted host shell). "
+            "File tools remain workspace-scoped; shell can affect the whole machine.\n"
+        )
     return prompt + extra
