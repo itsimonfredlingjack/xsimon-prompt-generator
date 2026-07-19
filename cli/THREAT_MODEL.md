@@ -54,7 +54,8 @@ harness shows a risk banner and `OPERATOR · HOST` chrome so the mode is never s
 
 * Host policy allows shell interpreters, network, install, docker, git mutation;
 * optional `command` string runs as `bash -lc` (still subprocess argv, not Python `shell=True`);
-* high-risk CONFIRM only: privilege escalation, irreversible disk/device patterns, power-off, root wipes;
+* **Risk tiers (harness):** auto inspection; explain-and-execute for state changes;
+  hard-confirm for sudo/wipe/reboot/firewall flush (`--no-hard-confirm` = YOLO that tier only);
 * sandbox defaults to `off` (user may set `required`);
 * harness loop: inspect-first, consequence line, verify-after-act, delta report.
 

@@ -34,6 +34,7 @@ from xsimon.events import EventLedger
 from xsimon.permissions import ActionCategory, PermissionEngine, PermissionMode
 from xsimon.protocol import ToolCall, ToolResult, ToolStatus
 from xsimon.redaction import redact, redact_content_text
+from xsimon.risk import RiskTier, risk_tier_for_command
 from xsimon.sandbox import (
     SandboxConfig,
     SandboxMode,
@@ -328,6 +329,8 @@ class ExecutionService:
         ledger: EventLedger | None = None,
         sandbox: SandboxConfig | None = None,
         shell_policy: str | ShellPolicyMode = ShellPolicyMode.STRICT,
+        hard_confirm: bool = True,
+        profile_operator: bool = False,
     ) -> None:
         self.workspace = workspace
         self.permissions = permissions
@@ -339,6 +342,9 @@ class ExecutionService:
             self.shell_policy = ShellPolicyMode(
                 str(shell_policy or ShellPolicyMode.STRICT.value).lower()
             )
+        # Section 4: HARD_CONFIRM tier (sudo/wipe/reboot). False = YOLO for that tier only.
+        self.hard_confirm = bool(hard_confirm)
+        self.profile_operator = bool(profile_operator)
         self._pending: dict[str, PendingCommand] = {}
         self._last_result: CommandResult | None = None
 
@@ -601,18 +607,36 @@ class ExecutionService:
             display_command=display,
             sandbox_plan=plan,
         )
+        tier = risk_tier_for_command(
+            classification, list(argv), shell_policy=self.shell_policy
+        )
         self.ledger.append(
             "command.previewed",
             argv=list(argv),
             cwd=cwd_res.relative,
             timeout_seconds=timeout,
             classification=classification.category.value,
+            risk_tier=tier.value,
             fingerprint=fp,
             sandbox_mode=plan.mode,
             sandbox_backend=plan.backend,
             sandboxed=plan.sandboxed,
         )
+        self.ledger.append(
+            "risk.tier",
+            tier=tier.value,
+            tool="shell",
+            classification=classification.category.value,
+            argv=list(argv)[:8],
+        )
         return prepared
+
+    def risk_tier(self, prepared: PreparedCommand) -> RiskTier:
+        return risk_tier_for_command(
+            prepared.classification,
+            list(prepared.argv),
+            shell_policy=self.shell_policy,
+        )
 
     def evaluate_permission(self, prepared: PreparedCommand):
         if self.permissions is None:
@@ -625,15 +649,46 @@ class ExecutionService:
                 matched_grant_id = None
 
             return _D()
-        # High-risk host commands force privilege-escalation confirm path.
+
+        tier = self.risk_tier(prepared)
         category = ActionCategory.SHELL
         risk_reason = None
-        if prepared.classification.category is CommandClass.HOST_HIGH_RISK:
+
+        if tier is RiskTier.HARD_CONFIRM:
             category = ActionCategory.PRIVILEGE_ESCALATION
-            risk_reason = prepared.classification.reason
-        elif prepared.classification.category is CommandClass.HOST_PRIVILEGE:
-            category = ActionCategory.PRIVILEGE_ESCALATION
-            risk_reason = prepared.classification.reason
+            risk_reason = prepared.classification.reason or "hard_confirm_tier"
+            if not self.hard_confirm:
+                # YOLO: nuclear tier still logged but AUTO
+                self.ledger.append(
+                    "risk.yolo",
+                    tier=tier.value,
+                    argv=list(prepared.argv)[:8],
+                )
+                return self.permissions.evaluate(
+                    ActionCategory.SHELL,
+                    "shell",
+                    f"cmd:{prepared.fingerprint}",
+                    metadata={
+                        "fingerprint": prepared.fingerprint,
+                        "argv": list(prepared.argv),
+                        "cwd": prepared.cwd_relative,
+                        "classification": prepared.classification.category.value,
+                        "timeout": prepared.timeout_seconds,
+                        "shell_policy": self.shell_policy.value,
+                        "risk_tier": tier.value,
+                        "hard_confirm": False,
+                    },
+                    risk_reason="yolo_hard_confirm_disabled",
+                )
+        elif tier is RiskTier.AUTO:
+            # Inspection: force AUTO path via READ-like shell auto
+            category = ActionCategory.SHELL
+            risk_reason = "risk_tier_auto"
+        else:
+            # EXPLAIN_EXECUTE — operator AUTO; coding CONFIRM via SHELL policy
+            category = ActionCategory.SHELL
+            risk_reason = "risk_tier_explain_execute"
+
         # Target binds the exact command fingerprint for narrow grants.
         return self.permissions.evaluate(
             category,
@@ -646,6 +701,8 @@ class ExecutionService:
                 "classification": prepared.classification.category.value,
                 "timeout": prepared.timeout_seconds,
                 "shell_policy": self.shell_policy.value,
+                "risk_tier": tier.value,
+                "hard_confirm": self.hard_confirm,
             },
             risk_reason=risk_reason,
         )

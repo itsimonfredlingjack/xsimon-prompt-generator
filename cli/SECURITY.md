@@ -14,8 +14,10 @@ It is **not** a multi-tenant service and is **not** a kernel sandbox.
 
 * **coding** (default): confined workspace tools; allowlisted shell; hard blocks as below.
 * **operator** (opt-in only: `--profile operator` / `XSIMON_PROFILE=operator`): unrestricted
-  host shell for a trusted single-user machine. High-risk ops (sudo, disk wipe, reboot, …)
-  still require confirmation. Never enable operator by default on shared systems.
+  host shell for a trusted single-user machine. Harness risk tiers:
+  **auto** (inspection), **explain-and-execute** (writes/restarts/installs),
+  **hard-confirm** (sudo/wipe/reboot; disable with `--no-hard-confirm` only if you accept YOLO).
+  Never enable operator by default on shared systems.
 
 ## Hard blocks (product — coding profile)
 

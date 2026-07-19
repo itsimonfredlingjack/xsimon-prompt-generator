@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.10.3 — Harness risk tiers (section 4)
+
+Three tiers **inside the harness** (not the model):
+
+| Tier | Examples | Behavior |
+|------|----------|----------|
+| **auto** | `ls`, `docker ps`, `systemctl status`, `git status`, `df` | Run immediately |
+| **explain-and-execute** | restarts, installs, writes, `docker run` | Harness states consequence → run (operator AUTO) |
+| **hard-confirm** | sudo, mkfs, reboot, `rm -rf /`, firewall flush | User CONFIRM |
+
+* `risk.tier` / `risk.yolo` ledger events
+* `--no-hard-confirm` / `XSIMON_HARD_CONFIRM=0` / `hard_confirm = false` disables only the nuclear tier (YOLO)
+* Consequence lines skip pure auto inspection; prefix Explain-and-execute / HARD-CONFIRM
+* Ops guidance remains docs-only (dedicated user, rootless Docker)
+
 ## 0.10.2 — Operator prompt skeleton + AGENTS.md injection
 
 Section 3 (system prompt): copy-adapt, not wholesale paste.

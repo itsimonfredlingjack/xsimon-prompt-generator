@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "xsimon"
-version = "0.10.2"
+version = "0.10.3"
 description = "xsimon Signal Console — local llama.cpp agent with high-performance terminal UI"
 readme = "README.md"
 requires-python = ">=3.12"

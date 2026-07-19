@@ -32,6 +32,7 @@ from xsimon.protocol import (
     ToolStatus,
 )
 from xsimon.reporting import build_change_report, build_operator_delta
+from xsimon.risk import RiskTier, risk_tier_for_mutation
 from xsimon.sandbox import SandboxConfig
 from xsimon.tool_parse import call_signature
 from xsimon.tools.base import make_error_result
@@ -95,6 +96,7 @@ class Agent:
         sandbox: SandboxConfig | None = None,
         tool_exposure: str | ToolExposureMode | None = None,
         profile: str | AgentProfile | None = None,
+        hard_confirm: bool | None = None,
     ) -> None:
         self.client = client
         self.workspace = workspace
@@ -154,12 +156,20 @@ class Agent:
 
             sandbox_cfg = _replace(sandbox_cfg, mode=self.presets.sandbox_mode)
         self.sandbox = sandbox_cfg
+        # Section 4: hard-confirm nuclear tier (default True). False = YOLO for that tier.
+        if hard_confirm is None:
+            hard_confirm = getattr(getattr(client, "config", None), "hard_confirm", True)
+            if hard_confirm is None:
+                hard_confirm = True
+        self.hard_confirm = bool(hard_confirm)
         self.execution = execution or ExecutionService(
             workspace,
             permissions=self.permissions,
             ledger=self.ledger,
             sandbox=sandbox_cfg,
             shell_policy=self.presets.shell_policy,
+            hard_confirm=self.hard_confirm,
+            profile_operator=self.profile is AgentProfile.OPERATOR,
         )
         self.registry = registry or default_registry(
             permissions=self.permissions,
@@ -195,14 +205,41 @@ class Agent:
         self._context_budget = budget
         self.session_doc = session_doc
 
-    def _emit_consequence(self, ui: PresentationSink, *, kind: str, detail: str) -> None:
-        """Harness-owned explicit 'what will change' line (operator profile)."""
-        if self.profile is not AgentProfile.OPERATOR:
+    def _emit_consequence(
+        self,
+        ui: PresentationSink,
+        *,
+        kind: str,
+        detail: str,
+        tier: RiskTier | None = None,
+    ) -> None:
+        """Harness-owned explain-and-execute line (not for pure AUTO inspection)."""
+        if tier is RiskTier.AUTO:
             return
+        # Operator: always explain state changes. Coding: still useful for shell/mutations.
+        if self.profile is not AgentProfile.OPERATOR and tier is None:
+            return
+        tier_s = tier.value if tier is not None else RiskTier.EXPLAIN_EXECUTE.value
         line = format_consequence_line(kind=kind, detail=detail)
+        if tier is RiskTier.HARD_CONFIRM:
+            line = f"HARD-CONFIRM · {line}"
+        elif tier is RiskTier.EXPLAIN_EXECUTE or tier is None:
+            line = f"Explain-and-execute · {line}"
         try:
-            self.ledger.append("loop.consequence", kind=kind, detail=detail, text=line)
-            ui.publish_event("loop.consequence", kind=kind, detail=detail, text=line)
+            self.ledger.append(
+                "loop.consequence",
+                kind=kind,
+                detail=detail,
+                text=line,
+                risk_tier=tier_s,
+            )
+            ui.publish_event(
+                "loop.consequence",
+                kind=kind,
+                detail=detail,
+                text=line,
+                risk_tier=tier_s,
+            )
         except Exception:
             pass
         try:
@@ -964,10 +1001,12 @@ class Agent:
 
         # AUTO (narrow grant / operator write policy) — apply immediately
         if decision.mode is PermissionMode.AUTO:
+            mut_tier = risk_tier_for_mutation(prepared.operation.value)
             self._emit_consequence(
                 ui,
                 kind=prepared.operation.value,
                 detail=f"path={prepared.path}",
+                tier=mut_tier,
             )
             self.mutations.register_pending(prepared, confirmation_id=None)
             applied = self.mutations.apply_prepared(prepared)
@@ -1196,10 +1235,12 @@ class Agent:
             )
 
         if decision.mode is PermissionMode.AUTO:
+            cmd_tier = self.execution.risk_tier(prepared)
             self._emit_consequence(
                 ui,
                 kind="shell",
                 detail=prepared.display_command[:500],
+                tier=cmd_tier,
             )
             self.execution.register_pending(prepared, confirmation_id=None)
             self.ledger.append(

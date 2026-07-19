@@ -14,12 +14,25 @@ xsimon injects this into the system prompt (truncated if huge).
 - CLI package: `/home/simon/xsimon-agent/cli`
 - Local llama stack: `/home/simon/llama-cpp`
 
+## Risk model (harness)
+
+- **Auto:** ls, ps, df, systemctl status, docker ps, git status, rg, cat
+- **Explain-and-execute:** writes, restarts, apt/pip, docker run/stop
+- **Hard-confirm:** sudo, mkfs, reboot, `rm -rf /`, firewall flush  
+  (disable only with `xsimon --no-hard-confirm` if you accept YOLO)
+
+## Ops isolation (recommended)
+
+- Dedicated user with passwordless sudo limited to systemctl / docker / apt
+- Prefer rootless Docker when possible
+- Prefer git/snapshots for rollback of intentional changes
+
 ## Never-do
 
 - Never `rm -rf /` or wipe `/home` / system disks
 - Never wipe Docker volumes without an explicit user flag
 - Never disable the firewall or open 0.0.0.0 on production ports without asking
-- Prefer harness high-risk confirm for sudo / mkfs / reboot
+- Prefer harness hard-confirm for sudo / mkfs / reboot
 
 ## Ops preferences
 

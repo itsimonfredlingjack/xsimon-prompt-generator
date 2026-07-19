@@ -211,6 +211,7 @@ def _run_interactive(
             tool_mode=client.config.model.tool_mode,
             tool_exposure=getattr(client.config.model, "tool_exposure", "full"),
             profile=getattr(client.config, "profile", "coding"),
+            hard_confirm=getattr(client.config, "hard_confirm", True),
             interactive=True,
         )
         ctrl = _ensure_session(workspace)
@@ -460,6 +461,7 @@ def _run_plain_loop(
             tool_mode=client.config.model.tool_mode,
             tool_exposure=getattr(client.config.model, "tool_exposure", "full"),
             profile=getattr(client.config, "profile", "coding"),
+            hard_confirm=getattr(client.config, "hard_confirm", True),
             interactive=True,
             confirm_input=read if not hasattr(presentation, "request_confirmation") else None,
             presentation=presentation,

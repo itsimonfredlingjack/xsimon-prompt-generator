@@ -127,6 +127,16 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--no-hard-confirm",
+        dest="hard_confirm",
+        action="store_false",
+        default=None,
+        help=(
+            "Disable HARD-CONFIRM tier only (sudo/wipe/reboot run without prompt). "
+            "Still logs risk.yolo. Prefer leaving hard-confirm on."
+        ),
+    )
+    parser.add_argument(
         "--workspace",
         dest="workspace",
         type=Path,
@@ -221,6 +231,7 @@ def _cli_overrides(args: argparse.Namespace) -> dict:
         "tool_mode": args.tool_mode,
         "tool_exposure": getattr(args, "tool_exposure", None),
         "profile": getattr(args, "profile", None),
+        "hard_confirm": getattr(args, "hard_confirm", None),
         "sandbox_mode": getattr(args, "sandbox_mode", None),
         "sandbox_backend": getattr(args, "sandbox_backend", None),
         "ui_theme": getattr(args, "ui_theme", None),
@@ -532,6 +543,7 @@ def _cmd_oneshot_agent(
         tool_mode=client.config.model.tool_mode,
         tool_exposure=getattr(client.config.model, "tool_exposure", "full"),
         profile=getattr(client.config, "profile", "coding"),
+        hard_confirm=getattr(client.config, "hard_confirm", True),
         interactive=sys.stdin.isatty(),
         presentation=ui,
         confirmation=ui,

@@ -53,6 +53,7 @@ ENV_MAP: dict[str, str] = {
     "tool_exposure": "XSIMON_TOOL_EXPOSURE",
     "workspace": "XSIMON_WORKSPACE",
     "profile": "XSIMON_PROFILE",
+    "hard_confirm": "XSIMON_HARD_CONFIRM",
 }
 
 VALID_SANDBOX_MODES = frozenset({"auto", "required", "off"})
@@ -158,6 +159,9 @@ class Config:
     sandbox: SandboxConfig = SandboxConfig()
     # coding (default, safe) | operator (unrestricted host + harness loop)
     profile: str = DEFAULT_PROFILE
+    # Section 4: require user confirm for HARD_CONFIRM tier (sudo/wipe/reboot).
+    # False = YOLO for that tier only (still logs risk.yolo). Default True.
+    hard_confirm: bool = True
 
     @property
     def base_url(self) -> str:
@@ -467,8 +471,9 @@ def load_file_config(
     dict[str, Any],
     dict[str, Any],
     str | None,
+    bool | None,
 ]:
-    """Return model, workspace_hint, workspace_settings, ui, session, context, sandbox, profile."""
+    """Return model, workspace_hint, workspace_settings, ui, session, context, sandbox, profile, hard_confirm."""
     data = _load_toml(path)
     model_raw: dict[str, Any] = {}
     ws_settings: dict[str, Any] = {}
@@ -477,6 +482,7 @@ def load_file_config(
     context_settings: dict[str, Any] = {}
     sandbox_settings: dict[str, Any] = {}
     profile: str | None = None
+    hard_confirm: bool | None = None
     if "model" in data:
         if not isinstance(data["model"], dict):
             raise ConfigError(f"[model] must be a table in {path}")
@@ -503,9 +509,22 @@ def load_file_config(
         if not isinstance(data["profile"], str):
             raise ConfigError(f"profile must be a string in {path}")
         profile = data["profile"].strip().lower()
+    if "hard_confirm" in data and data["hard_confirm"] is not None:
+        if not isinstance(data["hard_confirm"], bool):
+            raise ConfigError(f"hard_confirm must be a boolean in {path}")
+        hard_confirm = bool(data["hard_confirm"])
     top_known = {f.name for f in fields(ModelConfig)}
     for key, value in data.items():
-        if key in {"model", "workspace", "ui", "session", "context", "sandbox", "profile"}:
+        if key in {
+            "model",
+            "workspace",
+            "ui",
+            "session",
+            "context",
+            "sandbox",
+            "profile",
+            "hard_confirm",
+        }:
             continue
         if key in top_known:
             model_raw[key] = value
@@ -529,6 +548,7 @@ def load_file_config(
         context_settings,
         sandbox_settings,
         profile,
+        hard_confirm,
     )
 
 
@@ -571,6 +591,7 @@ def load_config(
     context_cfg = ContextConfig()
     sandbox_cfg = SandboxConfig()
     profile = DEFAULT_PROFILE
+    hard_confirm = True
     sandbox_mode_explicit = False
 
     # 5 → already defaults
@@ -585,6 +606,7 @@ def load_config(
             user_ctx,
             user_sbx,
             user_profile,
+            user_hard_confirm,
         ) = load_file_config(user_path)
         model = _merge_model(model, user_model)
         if user_ws_settings:
@@ -601,6 +623,8 @@ def load_config(
                 sandbox_mode_explicit = True
         if user_profile:
             profile = user_profile
+        if user_hard_confirm is not None:
+            hard_confirm = user_hard_confirm
         if resolved_workspace is None and user_ws is not None:
             resolved_workspace = user_ws.expanduser().resolve()
 
@@ -617,6 +641,7 @@ def load_config(
                 file_ctx,
                 file_sbx,
                 file_profile,
+                file_hard_confirm,
             ) = load_file_config(ws_file)
             model = _merge_model(model, ws_model)
             if file_ws_settings:
@@ -633,12 +658,17 @@ def load_config(
                     sandbox_mode_explicit = True
             if file_profile:
                 profile = file_profile
+            if file_hard_confirm is not None:
+                hard_confirm = file_hard_confirm
 
     # 2 environment
     env_model = load_env_overrides(env)
     model = _merge_model(model, env_model)
     if env.get("XSIMON_PROFILE"):
         profile = env["XSIMON_PROFILE"].strip().lower()
+    if env.get("XSIMON_HARD_CONFIRM") is not None:
+        val = env["XSIMON_HARD_CONFIRM"].strip().lower()
+        hard_confirm = val in {"1", "true", "yes", "on"}
     if env.get("XSIMON_FOLLOW_INTERNAL_SYMLINKS") is not None:
         val = env["XSIMON_FOLLOW_INTERNAL_SYMLINKS"].strip().lower()
         if val in {"1", "true", "yes", "on"}:
@@ -771,6 +801,8 @@ def load_config(
             sandbox_cfg = replace(sandbox_cfg, backend=backend)
         if "profile" in clean:
             profile = str(clean["profile"]).strip().lower()
+        if "hard_confirm" in clean:
+            hard_confirm = bool(clean["hard_confirm"])
 
     # Operator preset: sandbox off unless user explicitly set sandbox mode
     if profile == "operator" and not sandbox_mode_explicit and sandbox_cfg.mode == "auto":
@@ -857,4 +889,5 @@ def load_config(
         context=context_cfg,
         sandbox=sandbox_cfg,
         profile=profile,
+        hard_confirm=hard_confirm,
     )
