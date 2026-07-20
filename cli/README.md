@@ -1,9 +1,8 @@
-# xsimon CLI (Phase 7 — 0.7.0)
+# xsimon CLI
 
 Local llama.cpp agent CLI for a single operator: chat, read tools, approval-gated
 edits, controlled validation commands, sessions, and context compaction.
 
-**Package version `0.8.0` adds optional OS isolation for approved shell commands.**
 Release qualification requires evidence from deterministic, live, terminal, and
 packaging gates. Missing live llama.cpp or PTY evidence means
 `RELEASE_NOT_QUALIFIED` even when implementation is complete.
