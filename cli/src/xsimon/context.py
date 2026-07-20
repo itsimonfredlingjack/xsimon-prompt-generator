@@ -17,6 +17,11 @@ from typing import Any
 
 from xsimon.redaction import redact, redact_content_text
 from xsimon.session import validate_interaction_blocks
+from xsimon.tool_atoms import (
+    collect_atoms_from_messages,
+    extract_tool_atoms,
+    format_tool_receipt,
+)
 
 # Design defaults (upper bounds when runtime is larger / unknown)
 DEFAULT_CONTEXT_WINDOW = 8192
@@ -717,20 +722,44 @@ def build_state_capsule(
     }
 
     # Size bound by character estimate (~3 chars/token)
+    # Shrink least-valuable first: decisions → old files_read → ok validations →
+    # files_changed. Prefer keeping paths-changed + unresolved_errors + failed checks.
     rendered = render_state_capsule(capsule)
     max_chars = max_tokens * 3
     if len(rendered) > max_chars:
-        # Shrink historical lists first; never drop objective/constraints/workspace/pending
         while len(render_state_capsule(capsule)) > max_chars:
-            if len(capsule["files_read"]) > 5:
-                capsule["files_read"] = capsule["files_read"][-5:]
-            elif len(capsule["files_changed"]) > 5:
-                capsule["files_changed"] = capsule["files_changed"][-5:]
-            elif len(capsule["decisions"]) > 3:
-                capsule["decisions"] = capsule["decisions"][-3:]
+            if len(capsule["decisions"]) > 2:
+                capsule["decisions"] = capsule["decisions"][-2:]
+            elif len(capsule["files_read"]) > 4:
+                capsule["files_read"] = capsule["files_read"][-4:]
             elif len(capsule["validations"]) > 3:
-                capsule["validations"] = capsule["validations"][-3:]
+                # Drop successful validations first; keep failures
+                vals = list(capsule["validations"])
+
+                def _val_failed(v: Any) -> bool:
+                    if not isinstance(v, dict):
+                        return False
+                    res = str(v.get("result") or "").upper()
+                    if res in {"FAILED", "ERROR", "FAIL"}:
+                        return True
+                    code = v.get("exit_code")
+                    return isinstance(code, int) and code != 0
+
+                failed = [v for v in vals if _val_failed(v)]
+                ok = [v for v in vals if not _val_failed(v)]
+                if ok:
+                    ok = ok[1:]  # drop oldest success
+                    capsule["validations"] = (failed + ok)[-6:]
+                else:
+                    capsule["validations"] = failed[-3:]
+            elif len(capsule["files_changed"]) > 6:
+                capsule["files_changed"] = capsule["files_changed"][-6:]
+            elif len(capsule["files_read"]) > 2:
+                capsule["files_read"] = capsule["files_read"][-2:]
+            elif len(capsule["files_changed"]) > 3:
+                capsule["files_changed"] = capsule["files_changed"][-3:]
             else:
+                # Never drop unresolved_errors / objective / constraints / pending
                 break
     return capsule
 
@@ -795,25 +824,45 @@ def deterministic_summary(
     *,
     max_tokens: int = DEFAULT_SUMMARY_MAX_TOKENS,
 ) -> str:
-    """Bounded deterministic summary that cannot contradict the capsule."""
+    """Bounded deterministic summary that cannot contradict the capsule.
+
+    Prefers paths, unresolved errors, and recent commands over dialogue prose.
+    """
     lines = ["[session summary — non-authoritative narrative]"]
     lines.append(f"Objective: {capsule.get('objective') or '(none)'}")
     constraints = capsule.get("constraints") or []
     if constraints:
         lines.append("Constraints: " + "; ".join(str(c) for c in constraints[:12]))
     fc = capsule.get("files_changed") or []
+    path_set: list[str] = []
     if fc:
-        paths = []
         for item in fc:
             if isinstance(item, dict):
-                paths.append(str(item.get("path")))
+                path_set.append(str(item.get("path")))
             else:
-                paths.append(str(item))
-        lines.append("Changed files: " + ", ".join(paths[:20]))
-    errs = capsule.get("unresolved_errors") or []
+                path_set.append(str(item))
+    # Merge paths from tool atoms in the compacted region
+    atoms = collect_atoms_from_messages(list(messages))
+    for p in atoms.get("paths") or []:
+        if p and p not in path_set:
+            path_set.append(p)
+    fr = capsule.get("files_read") or []
+    for p in fr:
+        sp = str(p)
+        if sp and sp not in path_set:
+            path_set.append(sp)
+    if path_set:
+        lines.append("Paths: " + ", ".join(path_set[:24]))
+    errs = list(capsule.get("unresolved_errors") or [])
+    for e in atoms.get("errors") or []:
+        if e and e not in errs:
+            errs.append(e)
     if errs:
-        lines.append("Unresolved: " + "; ".join(str(e) for e in errs[:10]))
-    # Brief dialogue sketch from oldest messages
+        lines.append("Errors: " + "; ".join(str(e) for e in errs[:12]))
+    cmds = list(atoms.get("commands") or [])
+    if cmds:
+        lines.append("Recent commands: " + " | ".join(cmds[-6:]))
+    # Brief dialogue sketch last (lowest priority under truncation)
     sketch: list[str] = []
     for m in messages:
         role = m.get("role")
@@ -822,10 +871,12 @@ def deterministic_summary(
         content = m.get("content")
         if not isinstance(content, str) or not content.strip():
             continue
-        if content.startswith("Tool result"):
+        if content.startswith("Tool result") or content.startswith("[tool receipt]"):
             continue
-        sketch.append(f"{role}: {content.strip()[:160]}")
-        if len(sketch) >= 8:
+        if content.startswith("[session summary") or content.startswith("[state capsule"):
+            continue
+        sketch.append(f"{role}: {content.strip()[:120]}")
+        if len(sketch) >= 4:
             break
     if sketch:
         lines.append("Earlier dialogue:")
@@ -833,6 +884,7 @@ def deterministic_summary(
     text = "\n".join(lines)
     max_chars = max_tokens * 3
     if len(text) > max_chars:
+        # Truncate from the dialogue end; keep objective/paths/errors/commands head
         text = text[: max_chars - 20] + "\n…[truncated]"
     return text
 
@@ -865,25 +917,9 @@ def validate_summary_against_capsule(summary: str, capsule: dict[str, Any]) -> s
 
 
 def _tool_receipt_from_message(msg: dict[str, Any]) -> str:
-    content = msg.get("content")
-    name = "tool"
-    status = "UNKNOWN"
-    path = ""
-    try:
-        data = json.loads(content) if isinstance(content, str) else {}
-        if isinstance(data, dict):
-            name = str(data.get("tool") or data.get("name") or name)
-            status = str(data.get("status") or status)
-            path = str(data.get("path") or data.get("target") or "")
-            ch = data.get("content_hash") or data.get("hash") or ""
-            return (
-                f"[tool receipt]\ntool={name}\npath={path}\n"
-                f"status={status}\ncontent_hash={ch}"
-            )
-    except (json.JSONDecodeError, TypeError):
-        pass
-    body = str(content or "")[:200]
-    return f"[tool receipt]\ntool={name}\nstatus={status}\nnote={body}"
+    """Tier-1 receipt: keep path / exit / command / error atoms; drop raw stdout."""
+    atoms = extract_tool_atoms(msg.get("content"))
+    return format_tool_receipt(atoms)
 
 
 def _normalize_message(msg: dict[str, Any]) -> dict[str, Any]:
@@ -993,9 +1029,13 @@ def compact_working_context(
 
     if target_tier >= 1 and measure(working) >= budget.receipt_threshold:
         events.append({"kind": "context.compaction_started", "tier": 1})
-        # Convert older tool outputs to receipts; keep latest 2 full tool msgs
+        # Convert older tool outputs to atom receipts; keep latest 2 full tool msgs.
+        # Also keep one extra full payload for the most recent high-value failure
+        # outside that window (nonzero exit / explicit error) if still short enough.
         tool_indices = [i for i, m in enumerate(working) if m.get("role") == "tool"]
         keep_full = set(tool_indices[-2:])
+        # Prefer retaining the last high-value failed tool as a denser receipt
+        # (still receipt form if outside keep_full — atoms only, not raw stdout).
         new_working: list[dict[str, Any]] = []
         for i, m in enumerate(working):
             if m.get("role") == "tool" and i not in keep_full:

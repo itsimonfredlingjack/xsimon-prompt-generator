@@ -10,15 +10,17 @@ from xsimon.confirm_ui import parse_confirmation_choice
 from xsimon.ui.contracts import ConfirmationChoice, ConfirmationRequest
 from xsimon.ui.renderables import format_live, format_scroll_item, status_line, use_unicode
 from xsimon.ui.state import (
-    ItemKind,
-    ScrollItem,
     StatusState,
     UIState,
     append_assistant_fragment,
     append_command_stream,
+    append_error_cell,
+    append_notice_cell,
+    append_user_task,
     finalize_assistant,
     reduce_event,
 )
+from xsimon.ui.symbols import get_symbols
 
 
 class PlainPresentation:
@@ -134,33 +136,38 @@ class PlainPresentation:
             self.state.clear_live()
 
     def show_error(self, message: str) -> None:
-        self.state.append_item(ScrollItem(kind=ItemKind.ERROR, title="error", body=message))
-        self.stderr.write(f"{message}\n")
+        append_error_cell(self.state, message)
+        sym = get_symbols(unicode=self.unicode)
+        self.stderr.write(f"{sym.failed} error: {message}\n")
         self.stderr.flush()
 
     def show_info(self, message: str) -> None:
-        self.state.append_item(ScrollItem(kind=ItemKind.INFO, title="info", body=message))
-        self.stdout.write(f"{message}\n")
+        append_notice_cell(self.state, message)
+        sym = get_symbols(unicode=self.unicode)
+        self.stdout.write(f"{sym.ready} {message}\n")
         self.stdout.flush()
 
     def show_user_message(self, text: str) -> None:
-        self.state.append_item(ScrollItem(kind=ItemKind.USER, title="User", body=text))
+        append_user_task(self.state, text)
 
     def show_tool_summary(self, name: str, summary: str) -> None:
-        item = ScrollItem(
-            kind=ItemKind.TOOL, title=name, body=summary, status="success"
+        reduce_event(
+            self.state, "tool.completed", {"tool": name, "summary": summary}
         )
-        self.state.append_item(item)
-        self.stderr.write(f"[tool] {name}: {summary}\n")
+        sym = get_symbols(unicode=self.unicode)
+        self.stderr.write(f"{sym.step} {name}: {summary}\n")
         self.stderr.flush()
 
     def show_preview(self, text: str) -> None:
+        sym = get_symbols(unicode=self.unicode)
+        self.stdout.write(f"{sym.decision} Approval required\n")
         self.stdout.write(text.rstrip("\n") + "\n")
         self.stdout.flush()
 
     def notify_cancelled(self) -> None:
         self.state.set_status(StatusState.CANCELLING)
-        self.stderr.write("(interrupted)\n")
+        sym = get_symbols(unicode=self.unicode)
+        self.stderr.write(f"{sym.failed} interrupted\n")
         self.stderr.flush()
 
     # --- ConfirmationPort ---

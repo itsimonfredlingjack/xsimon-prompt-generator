@@ -41,7 +41,7 @@ class ActionCategory(StrEnum):
     SECRET_ACCESS = "SECRET_ACCESS"
 
 
-# Hard blocks — cannot be weakened by config, grants, or confirmation.
+# Hard blocks for coding profile — cannot be weakened by config, grants, or confirmation.
 HARD_BLOCK_CATEGORIES = frozenset(
     {
         ActionCategory.DELETE,
@@ -49,6 +49,13 @@ HARD_BLOCK_CATEGORIES = frozenset(
         ActionCategory.INSTALL,
         ActionCategory.DOCKER,
         ActionCategory.PRIVILEGE_ESCALATION,
+        ActionCategory.SECRET_ACCESS,
+    }
+)
+
+# Operator profile: only secret file paths remain hard-blocked.
+OPERATOR_HARD_BLOCK_CATEGORIES = frozenset(
+    {
         ActionCategory.SECRET_ACCESS,
     }
 )
@@ -63,6 +70,19 @@ DEFAULT_POLICY: dict[ActionCategory, PermissionMode] = {
     ActionCategory.GIT: PermissionMode.CONFIRM,
     ActionCategory.DOCKER: PermissionMode.BLOCK,
     ActionCategory.PRIVILEGE_ESCALATION: PermissionMode.BLOCK,
+    ActionCategory.SECRET_ACCESS: PermissionMode.BLOCK,
+}
+
+OPERATOR_POLICY: dict[ActionCategory, PermissionMode] = {
+    ActionCategory.READ: PermissionMode.AUTO,
+    ActionCategory.WRITE: PermissionMode.AUTO,
+    ActionCategory.DELETE: PermissionMode.AUTO,
+    ActionCategory.SHELL: PermissionMode.AUTO,
+    ActionCategory.NETWORK: PermissionMode.AUTO,
+    ActionCategory.INSTALL: PermissionMode.AUTO,
+    ActionCategory.GIT: PermissionMode.AUTO,
+    ActionCategory.DOCKER: PermissionMode.AUTO,
+    ActionCategory.PRIVILEGE_ESCALATION: PermissionMode.CONFIRM,
     ActionCategory.SECRET_ACCESS: PermissionMode.BLOCK,
 }
 
@@ -182,16 +202,22 @@ class PermissionEngine:
         ledger: EventLedger | None = None,
         clock: Clock | None = None,
         policy: dict[ActionCategory, PermissionMode] | None = None,
+        hard_block_categories: frozenset[ActionCategory] | None = None,
         confirmation_ttl_seconds: float = 300.0,
     ) -> None:
         self.workspace = workspace
         self.ledger = ledger if ledger is not None else EventLedger()
         self.clock = clock if clock is not None else SystemClock()
+        self.hard_block_categories = (
+            hard_block_categories
+            if hard_block_categories is not None
+            else HARD_BLOCK_CATEGORIES
+        )
         self.policy = dict(DEFAULT_POLICY)
         if policy:
             for cat, mode in policy.items():
-                # Cannot weaken hard blocks
-                if cat in HARD_BLOCK_CATEGORIES and mode != PermissionMode.BLOCK:
+                # Cannot weaken hard blocks for this engine instance
+                if cat in self.hard_block_categories and mode != PermissionMode.BLOCK:
                     continue
                 # Cannot enable external reads via policy
                 self.policy[cat] = mode
@@ -226,8 +252,8 @@ class PermissionEngine:
 
         base_mode = self.policy.get(category, PermissionMode.BLOCK)
 
-        # Hard block categories always BLOCK
-        if category in HARD_BLOCK_CATEGORIES:
+        # Hard block categories always BLOCK (profile-specific set)
+        if category in self.hard_block_categories:
             decision = PermissionDecision(
                 mode=PermissionMode.BLOCK,
                 reason_code=f"HARD_BLOCK_{category.value}",

@@ -1,4 +1,4 @@
-"""Presentation boundary for the xsimon terminal workspace (Phase 5.5).
+"""Presentation boundary for the xsimon Signal Console (Phase 9).
 
 Core agent/tools/execution emit semantic facts and live fragments here.
 Renderers own all terminal I/O. Semantic events never store ANSI or UI state.

@@ -10,13 +10,14 @@ from pathlib import Path
 CLI_ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_version_is_0_8_x():
+def test_version_is_0_10_x():
     import xsimon
 
-    assert xsimon.__version__.startswith("0.8.")
-    # Phase 8.1 patch line
+    assert xsimon.__version__.startswith("0.10.")
     parts = xsimon.__version__.split(".")
-    assert int(parts[1]) >= 8
+    assert int(parts[0]) == 0
+    assert int(parts[1]) >= 10
+    assert int(parts[2]) >= 0
 
 
 def test_build_wheel_and_clean_install(tmp_path: Path):
@@ -76,7 +77,7 @@ def test_build_wheel_and_clean_install(tmp_path: Path):
         check=False,
     )
     assert ver.returncode == 0
-    assert "0.8.1" in ver.stdout or "0.8." in ver.stdout
+    assert "0.10." in ver.stdout
 
     help_r = subprocess.run(
         [str(xsimon_bin), "--help"],
@@ -97,7 +98,7 @@ def test_build_wheel_and_clean_install(tmp_path: Path):
         check=False,
     )
     assert mod.returncode == 0
-    assert "0.8." in mod.stdout
+    assert "0.10." in mod.stdout
 
     # health against offline is non-zero but entry point works
     health = subprocess.run(

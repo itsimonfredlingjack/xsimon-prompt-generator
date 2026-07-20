@@ -16,8 +16,10 @@ from xsimon.errors import EmptyResponseError, HttpError, ServerLoadingError, Ser
 from xsimon.events import EventLedger
 from xsimon.execution import ExecutionService, PreparedCommand
 from xsimon.fallback import extract_fallback_tool_calls, strip_fallback_blocks
+from xsimon.loop import GoalState, format_consequence_line, open_goal
 from xsimon.permissions import ActionCategory, PermissionEngine, PermissionMode
 from xsimon.probe import probe_native_tools
+from xsimon.profile import AgentProfile, normalize_profile, presets_for
 from xsimon.prompts import build_system_prompt
 from xsimon.protocol import (
     AgentTermination,
@@ -29,10 +31,19 @@ from xsimon.protocol import (
     ToolResult,
     ToolStatus,
 )
-from xsimon.reporting import build_change_report
+from xsimon.reporting import build_change_report, build_operator_delta
+from xsimon.risk import RiskTier, risk_tier_for_mutation
+from xsimon.runtime_context import (
+    append_run_log,
+    build_runtime_context_block,
+    collapse_old_tool_messages,
+    inject_runtime_context_into_system,
+    should_collapse_by_turns,
+)
 from xsimon.sandbox import SandboxConfig
 from xsimon.tool_parse import call_signature
 from xsimon.tools.base import make_error_result
+from xsimon.tools.exposure import ToolExposureMode, normalize_exposure_mode
 from xsimon.tools.registry import ToolRegistry, default_registry
 from xsimon.ui.contracts import (
     ConfirmationPort,
@@ -66,6 +77,7 @@ class AgentRunResult:
     messages: list[dict[str, Any]] = field(default_factory=list)
     events: EventLedger | None = None
     elapsed_seconds: float = 0.0
+    goal: GoalState | None = None
 
 
 class Agent:
@@ -89,14 +101,49 @@ class Agent:
         presentation: PresentationSink | None = None,
         confirmation: ConfirmationPort | None = None,
         sandbox: SandboxConfig | None = None,
+        tool_exposure: str | ToolExposureMode | None = None,
+        profile: str | AgentProfile | None = None,
+        hard_confirm: bool | None = None,
     ) -> None:
         self.client = client
         self.workspace = workspace
-        self.limits = limits or AgentLimits()
+        # Profile: constructor arg > config.profile > coding
+        profile_raw = profile
+        if profile_raw is None:
+            profile_raw = getattr(getattr(client, "config", None), "profile", None)
+        self.profile = normalize_profile(profile_raw)
+        self.presets = presets_for(self.profile)
+        if limits is not None:
+            self.limits = limits
+        elif self.profile is AgentProfile.OPERATOR:
+            self.limits = AgentLimits(
+                max_rounds=self.presets.max_rounds,
+                max_tool_calls=self.presets.max_tool_calls,
+                max_no_progress_rounds=self.presets.max_no_progress_rounds,
+                max_wall_seconds=self.presets.max_wall_seconds,
+            )
+        else:
+            self.limits = AgentLimits()
         mode = tool_mode or getattr(client.config.model, "tool_mode", ToolMode.NATIVE_WITH_FALLBACK)
         self.tool_mode = ToolMode(mode) if not isinstance(mode, ToolMode) else mode
+        exposure_raw = tool_exposure
+        if exposure_raw is None:
+            exposure_raw = getattr(
+                getattr(client, "config", None) and getattr(client.config, "model", None),
+                "tool_exposure",
+                None,
+            )
+        self.tool_exposure = normalize_exposure_mode(exposure_raw)
         self.ledger = EventLedger() if ledger is None else ledger
-        self.permissions = permissions or PermissionEngine(workspace, ledger=self.ledger)
+        if permissions is not None:
+            self.permissions = permissions
+        else:
+            self.permissions = PermissionEngine(
+                workspace,
+                ledger=self.ledger,
+                policy=self.presets.permission_policy,
+                hard_block_categories=self.presets.hard_block_categories,
+            )
         self.mutations = mutations or MutationService(
             workspace, permissions=self.permissions, ledger=self.ledger
         )
@@ -105,12 +152,31 @@ class Agent:
             sandbox_cfg = getattr(getattr(client, "config", None), "sandbox", None)
         if sandbox_cfg is None:
             sandbox_cfg = SandboxConfig()
+        # Operator default: host execution without OS sandbox when mode is still auto.
+        if (
+            sandbox is None
+            and self.profile is AgentProfile.OPERATOR
+            and self.presets.sandbox_mode
+            and getattr(sandbox_cfg, "mode", "auto") == "auto"
+        ):
+            from dataclasses import replace as _replace
+
+            sandbox_cfg = _replace(sandbox_cfg, mode=self.presets.sandbox_mode)
         self.sandbox = sandbox_cfg
+        # Section 4: hard-confirm nuclear tier (default True). False = YOLO for that tier.
+        if hard_confirm is None:
+            hard_confirm = getattr(getattr(client, "config", None), "hard_confirm", True)
+            if hard_confirm is None:
+                hard_confirm = True
+        self.hard_confirm = bool(hard_confirm)
         self.execution = execution or ExecutionService(
             workspace,
             permissions=self.permissions,
             ledger=self.ledger,
             sandbox=sandbox_cfg,
+            shell_policy=self.presets.shell_policy,
+            hard_confirm=self.hard_confirm,
+            profile_operator=self.profile is AgentProfile.OPERATOR,
         )
         self.registry = registry or default_registry(
             permissions=self.permissions,
@@ -138,12 +204,55 @@ class Agent:
         self._token_counter = None
         self._context_budget = None
         self.session_doc = None
+        self._active_goal: GoalState | None = None
 
     def configure_context(self, *, token_counter=None, budget=None, session_doc=None) -> None:
         """Optional Phase 6 context budget and session binding."""
         self._token_counter = token_counter
         self._context_budget = budget
         self.session_doc = session_doc
+
+    def _emit_consequence(
+        self,
+        ui: PresentationSink,
+        *,
+        kind: str,
+        detail: str,
+        tier: RiskTier | None = None,
+    ) -> None:
+        """Harness-owned explain-and-execute line (not for pure AUTO inspection)."""
+        if tier is RiskTier.AUTO:
+            return
+        # Operator: always explain state changes. Coding: still useful for shell/mutations.
+        if self.profile is not AgentProfile.OPERATOR and tier is None:
+            return
+        tier_s = tier.value if tier is not None else RiskTier.EXPLAIN_EXECUTE.value
+        line = format_consequence_line(kind=kind, detail=detail)
+        if tier is RiskTier.HARD_CONFIRM:
+            line = f"HARD-CONFIRM · {line}"
+        elif tier is RiskTier.EXPLAIN_EXECUTE or tier is None:
+            line = f"Explain-and-execute · {line}"
+        try:
+            self.ledger.append(
+                "loop.consequence",
+                kind=kind,
+                detail=detail,
+                text=line,
+                risk_tier=tier_s,
+            )
+            ui.publish_event(
+                "loop.consequence",
+                kind=kind,
+                detail=detail,
+                text=line,
+                risk_tier=tier_s,
+            )
+        except Exception:
+            pass
+        try:
+            ui.show_info(line)
+        except Exception:
+            pass
 
     def run(
         self,
@@ -159,6 +268,17 @@ class Agent:
         started = time.perf_counter()
         cancel_flag = cancel_flag if cancel_flag is not None else [False]
         ui = presentation or self.presentation
+        goal: GoalState | None = None
+        if self.presets.loop_controller:
+            goal = open_goal(user_text)
+            self._active_goal = goal
+            try:
+                self.ledger.append("goal.opened", **goal.to_event_dict())
+                ui.publish_event("goal.opened", **goal.to_event_dict())
+            except Exception:
+                pass
+        else:
+            self._active_goal = None
         messages: list[dict[str, Any]] = []
         if history:
             messages.extend(history)
@@ -167,14 +287,44 @@ class Agent:
                 {
                     "role": "system",
                     "content": build_system_prompt(
-                        workspace_label=str(self.workspace.root)
+                        workspace_label=str(self.workspace.root),
+                        workspace=self.workspace.root,
+                        tool_exposure=self.tool_exposure,
+                        profile=self.profile,
                     ),
                 }
             )
         messages.append({"role": "user", "content": user_text})
+        # Section 5: always inject cwd/profile/recent shell header
+        messages = self._with_runtime_context(messages)
 
         use_native = self._decide_native()
-        tools = self.registry.openai_tools() if use_native else None
+        tools = (
+            self.registry.openai_tools(exposure=self.tool_exposure)
+            if use_native
+            else None
+        )
+        try:
+            self.ledger.append(
+                "tools.exposure",
+                mode=self.tool_exposure.value,
+                count=len(tools or []),
+                tokens=self.registry.tools_token_estimate(exposure=self.tool_exposure),
+                names=list(self.registry.exposed_names(self.tool_exposure)),
+            )
+            self.ledger.append(
+                "agent.profile",
+                profile=self.profile.value,
+                shell_policy=self.presets.shell_policy,
+                loop_controller=self.presets.loop_controller,
+            )
+            self.ledger.append(
+                "context.runtime_header",
+                profile=self.profile.value,
+                workspace=str(self.workspace.root),
+            )
+        except Exception:
+            pass
 
         rounds = 0
         tool_calls_executed = 0
@@ -413,23 +563,67 @@ class Agent:
             if calls and any(c.source is ToolCallSource.FALLBACK for c in calls):
                 visible = strip_fallback_blocks(visible)
             if not calls and not multi_error:
+                # Operator loop gates: inspect-first / verify-after-act
+                if goal is not None:
+                    nudge = goal.should_nudge_inspect(has_tool_calls=False)
+                    if nudge is None:
+                        nudge = goal.should_nudge_verify(has_tool_calls=False)
+                    if nudge is not None:
+                        messages.append({"role": "assistant", "content": visible or ""})
+                        messages.append({"role": "user", "content": nudge})
+                        nudge_kind = (
+                            "inspect" if "inspect" in nudge.lower() else "verify"
+                        )
+                        emit(
+                            "loop.nudge",
+                            nudge_kind=nudge_kind,
+                            phase=goal.phase.value,
+                            text=nudge,
+                        )
+                        try:
+                            ui.publish_event(
+                                "loop.nudge",
+                                nudge_kind=nudge_kind,
+                                text=nudge,
+                            )
+                        except Exception:
+                            pass
+                        no_progress += 1
+                        if no_progress >= self.limits.max_no_progress_rounds:
+                            # fall through to completion with incomplete flags
+                            pass
+                        else:
+                            continue
+
                 final_text = visible
-                report = build_change_report(
-                    ledger=self.ledger,
-                    mutations=self.mutations,
-                    execution=self.execution,
-                    model_text=final_text,
-                )
+                if goal is not None:
+                    goal.mark_done()
+                    report = build_operator_delta(
+                        ledger=self.ledger,
+                        goal=goal,
+                        mutations=self.mutations,
+                        execution=self.execution,
+                        model_text=final_text,
+                    )
+                else:
+                    report = build_change_report(
+                        ledger=self.ledger,
+                        mutations=self.mutations,
+                        execution=self.execution,
+                        model_text=final_text,
+                    )
                 if final_text:
                     emit_token(final_text)
                 # Append deterministic ledger report for mutation/command turns
-                if any(
+                # (always for operator; coding keeps prior behavior)
+                should_report = goal is not None or any(
                     e.kind.startswith("mutation.")
                     or e.kind.startswith("command.")
                     or e.kind.startswith("validation.")
                     or e.kind == "file.changed"
                     for e in self.ledger.all()
-                ):
+                )
+                if should_report and report:
                     final_text = (final_text.rstrip() + "\n\n" + report).strip()
                     emit_token("\n\n" + report)
                 try:
@@ -443,6 +637,17 @@ class Agent:
                     tool_calls_executed=tool_calls_executed,
                     final_text=final_text,
                 )
+                self._record_run_log(
+                    user_text=user_text,
+                    goal=goal,
+                    tool_calls=tool_calls_executed,
+                    rounds=rounds,
+                    verified=not bool(
+                        goal and getattr(goal, "verification_incomplete", False)
+                    ),
+                    reason=term.reason.value,
+                    emit=emit,
+                )
                 emit("agent.terminated", reason=term.reason.value)
                 messages.append({"role": "assistant", "content": final_text})
                 return AgentRunResult(
@@ -451,6 +656,7 @@ class Agent:
                     messages=messages,
                     events=self.ledger,
                     elapsed_seconds=time.perf_counter() - started,
+                    goal=goal,
                 )
 
             if multi_error:
@@ -512,6 +718,49 @@ class Agent:
                 continue
 
             call = calls[0]
+            # Exposure gate: registered backend tool that is hidden from this mode
+            # (unknown names still fall through to execute → unknown_tool).
+            if (
+                self.registry.get(call.name) is not None
+                and not self.registry.is_exposed(call.name, self.tool_exposure)
+            ):
+                err_content = (
+                    f"Tool {call.name!r} is not available in tool_exposure="
+                    f"{self.tool_exposure.value}. Available: "
+                    f"{', '.join(self.registry.exposed_names(self.tool_exposure))}."
+                )
+                if call.source is ToolCallSource.NATIVE:
+                    messages.append(
+                        build_assistant_tool_message(response.text, (call,))
+                    )
+                else:
+                    messages.append({"role": "assistant", "content": response.text})
+                messages.append(build_tool_message(call.id, err_content))
+                emit(
+                    "tool.failed",
+                    round=rounds,
+                    tool=call.name,
+                    error_code="tool_not_exposed",
+                )
+                no_progress += 1
+                if no_progress >= self.limits.max_no_progress_rounds:
+                    term = AgentTermination(
+                        reason=TerminationReason.NO_PROGRESS,
+                        message="No progress after repeated unavailable-tool calls.",
+                        rounds=rounds,
+                        tool_calls_executed=tool_calls_executed,
+                        final_text=final_text,
+                    )
+                    emit("agent.terminated", reason=term.reason.value)
+                    return AgentRunResult(
+                        text=final_text or term.message,
+                        termination=term,
+                        messages=messages,
+                        events=self.ledger,
+                        elapsed_seconds=time.perf_counter() - started,
+                    )
+                continue
+
             if tool_calls_executed >= self.limits.max_tool_calls:
                 term = AgentTermination(
                     reason=TerminationReason.MAX_TOOL_CALLS,
@@ -693,6 +942,40 @@ class Agent:
                     }
                 )
 
+            # Operator goal tracking (inspect / act / verify)
+            if goal is not None:
+                classification = None
+                if isinstance(result.metadata, dict):
+                    classification = result.metadata.get("classification")
+                if classification is None:
+                    # Prefer last command classification from ledger
+                    for ev in reversed(list(self.ledger.all())):
+                        if ev.kind == "command.classified":
+                            classification = ev.data.get("category")
+                            break
+                goal.note_tool_result(
+                    call.name, result, classification=str(classification or "")
+                )
+                try:
+                    emit("goal.updated", **goal.to_event_dict())
+                except Exception:
+                    pass
+
+            # Section 5: collapse long older tool outputs every K tool turns
+            if should_collapse_by_turns(tool_calls_executed):
+                messages, n_col = collapse_old_tool_messages(messages)
+                if n_col:
+                    try:
+                        emit(
+                            "context.observations_collapsed",
+                            collapsed=n_col,
+                            tool_calls_executed=tool_calls_executed,
+                        )
+                    except Exception:
+                        pass
+            # Refresh runtime header with latest shell receipts
+            messages = self._with_runtime_context(messages)
+
             # Progress tracking
             result_key = f"{call.name}:{result.status.value}:{result.error_code}:{result.summary}"
             if result_key == last_result_key and result.status not in {
@@ -756,8 +1039,15 @@ class Agent:
                 error_code=decision.reason_code or "PERMISSION_BLOCKED",
             )
 
-        # AUTO (narrow grant) — apply immediately without model re-generation
+        # AUTO (narrow grant / operator write policy) — apply immediately
         if decision.mode is PermissionMode.AUTO:
+            mut_tier = risk_tier_for_mutation(prepared.operation.value)
+            self._emit_consequence(
+                ui,
+                kind=prepared.operation.value,
+                detail=f"path={prepared.path}",
+                tier=mut_tier,
+            )
             self.mutations.register_pending(prepared, confirmation_id=None)
             applied = self.mutations.apply_prepared(prepared)
             if isinstance(applied, ToolResult):
@@ -765,7 +1055,7 @@ class Agent:
             self.ledger.append(
                 "mutation.approved",
                 path=prepared.path,
-                via="grant",
+                via="grant" if decision.matched_grant_id else "auto",
                 grant_id=decision.matched_grant_id,
             )
             return self.mutations.tool_result_from_applied(call, applied)
@@ -985,11 +1275,18 @@ class Agent:
             )
 
         if decision.mode is PermissionMode.AUTO:
+            cmd_tier = self.execution.risk_tier(prepared)
+            self._emit_consequence(
+                ui,
+                kind="shell",
+                detail=prepared.display_command[:500],
+                tier=cmd_tier,
+            )
             self.execution.register_pending(prepared, confirmation_id=None)
             self.ledger.append(
                 "command.approved",
                 argv=list(prepared.argv),
-                via="grant",
+                via="grant" if decision.matched_grant_id else "auto",
                 grant_id=decision.matched_grant_id,
             )
             ui.publish_event("command.started", argv=list(prepared.argv))
@@ -1199,12 +1496,21 @@ class Agent:
             inject_capsule_into_messages,
             resolve_effective_budget,
         )
-        from xsimon.session import assert_valid_history, repair_cancelled_unpaired
+        from xsimon.session import assert_valid_history, sanitize_tool_history
 
-        # Always repair unpaired cancelled tool calls before model request
-        messages = repair_cancelled_unpaired(messages)
+        # Sanitize malformed tool envelopes + pair unpaired calls (llama.cpp safe)
+        messages, sanitize_notes = sanitize_tool_history(messages)
+        if sanitize_notes:
+            try:
+                emit(
+                    "session.history_sanitized",
+                    notes=sanitize_notes[:24],
+                    note_count=len(sanitize_notes),
+                )
+            except Exception:
+                pass
         try:
-            assert_valid_history(messages, repair=False)
+            assert_valid_history(messages, repair=True)
         except Exception:
             emit("session.schema_rejected", reason="interaction_integrity")
             return messages, True
@@ -1291,6 +1597,12 @@ class Agent:
         else:
             existing_summary = ""
 
+        # Refresh runtime header; collapse fat tool payloads before measure when heavy
+        messages = self._with_runtime_context(messages)
+        messages, n_pre = collapse_old_tool_messages(messages)
+        if n_pre:
+            emit("context.observations_collapsed", collapsed=n_pre, phase="pre_measure")
+
         est = counter.count_messages(messages, tools=tools)
         emit(
             "context.measured",
@@ -1355,6 +1667,71 @@ class Agent:
                 )
                 return working, True
         return working, False
+
+    def _with_runtime_context(
+        self, messages: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        block = build_runtime_context_block(
+            workspace=str(self.workspace.root),
+            profile=self.profile.value,
+            ledger=self.ledger,
+        )
+        return inject_runtime_context_into_system(messages, block)
+
+    def _record_run_log(
+        self,
+        *,
+        user_text: str,
+        goal: GoalState | None,
+        tool_calls: int,
+        rounds: int,
+        verified: bool,
+        reason: str,
+        emit: Callable[..., None] | None = None,
+    ) -> None:
+        """Append goal→actions→verification entry to session capsule."""
+        if self.session_doc is None:
+            try:
+                if emit:
+                    emit(
+                        "run_log.recorded",
+                        goal=(user_text or "")[:200],
+                        tools=tool_calls,
+                        verified=verified,
+                        session=False,
+                    )
+            except Exception:
+                pass
+            return
+        try:
+            capsule = dict(getattr(self.session_doc, "state_capsule", None) or {})
+            goal_text = (
+                goal.user_goal
+                if goal is not None and getattr(goal, "user_goal", None)
+                else user_text
+            )
+            capsule = append_run_log(
+                capsule,
+                goal=goal_text or "",
+                tool_calls=tool_calls,
+                verified=verified,
+                rounds=rounds,
+                reason=reason,
+            )
+            capsule.setdefault("workspace", str(self.workspace.root))
+            capsule.setdefault("objective", (goal_text or "")[:500])
+            self.session_doc.state_capsule = capsule
+            self.session_doc.dirty = True
+            if emit:
+                emit(
+                    "run_log.recorded",
+                    goal=(goal_text or "")[:200],
+                    tools=tool_calls,
+                    verified=verified,
+                    session=True,
+                )
+        except Exception:
+            pass
 
     def _decide_native(self) -> bool:
         if self.tool_mode is ToolMode.NATIVE:

@@ -40,7 +40,10 @@ from xsimon.workspace import WorkspaceSettings
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="xsimon",
-        description="xsimon — local llama.cpp agent with interactive terminal workspace",
+        description=(
+            "xsimon Signal Console — local llama.cpp agent with interactive "
+            "terminal workspace"
+        ),
     )
     parser.add_argument(
         "--version",
@@ -105,6 +108,35 @@ def build_parser() -> argparse.ArgumentParser:
         help="Tool protocol: native, fallback, or native_with_fallback (default).",
     )
     parser.add_argument(
+        "--tool-exposure",
+        dest="tool_exposure",
+        choices=["full", "explore", "edit", "write", "verify", "read_only"],
+        help=(
+            "Model-facing tool schemas: full (default), explore, edit, write, "
+            "verify, or read_only. Backend tools remain registered."
+        ),
+    )
+    parser.add_argument(
+        "--profile",
+        dest="profile",
+        choices=["coding", "operator"],
+        default=None,
+        help=(
+            "Execution profile: coding (default, safe allowlist) or operator "
+            "(unrestricted host shell + harness inspect→act→verify loop)."
+        ),
+    )
+    parser.add_argument(
+        "--no-hard-confirm",
+        dest="hard_confirm",
+        action="store_false",
+        default=None,
+        help=(
+            "Disable HARD-CONFIRM tier only (sudo/wipe/reboot run without prompt). "
+            "Still logs risk.yolo. Prefer leaving hard-confirm on."
+        ),
+    )
+    parser.add_argument(
         "--workspace",
         dest="workspace",
         type=Path,
@@ -122,6 +154,41 @@ def build_parser() -> argparse.ArgumentParser:
         choices=sorted(VALID_UI_MODES),
         default=None,
         help="Terminal UI mode: auto (default), interactive, or plain.",
+    )
+    parser.add_argument(
+        "--theme",
+        dest="ui_theme",
+        choices=["xsimon", "system", "mono"],
+        default=None,
+        help="Signal Console theme: xsimon (default), system, or mono.",
+    )
+    parser.add_argument(
+        "--density",
+        dest="ui_density",
+        choices=["compact", "comfortable"],
+        default=None,
+        help="UI density: comfortable (default) or compact.",
+    )
+    parser.add_argument(
+        "--animations",
+        dest="animations",
+        choices=["auto", "on", "off"],
+        default=None,
+        help="UI animations: auto (default), on, or off.",
+    )
+    parser.add_argument(
+        "--alternate-screen",
+        dest="alternate_screen",
+        choices=["auto", "always", "never"],
+        default=None,
+        help="Alternate screen: auto (default), always, or never.",
+    )
+    parser.add_argument(
+        "--charset",
+        dest="charset",
+        choices=["auto", "unicode", "ascii"],
+        default=None,
+        help="Mascot/UI charset: auto (default), unicode, or ascii.",
     )
     parser.add_argument(
         "--sandbox",
@@ -162,8 +229,16 @@ def _cli_overrides(args: argparse.Namespace) -> dict:
         "request_timeout_seconds": args.request_timeout_seconds,
         "max_retries": args.max_retries,
         "tool_mode": args.tool_mode,
+        "tool_exposure": getattr(args, "tool_exposure", None),
+        "profile": getattr(args, "profile", None),
+        "hard_confirm": getattr(args, "hard_confirm", None),
         "sandbox_mode": getattr(args, "sandbox_mode", None),
         "sandbox_backend": getattr(args, "sandbox_backend", None),
+        "ui_theme": getattr(args, "ui_theme", None),
+        "ui_density": getattr(args, "ui_density", None),
+        "animations": getattr(args, "animations", None),
+        "alternate_screen": getattr(args, "alternate_screen", None),
+        "charset": getattr(args, "charset", None),
     }
     return {k: v for k, v in mapping.items() if v is not None}
 
@@ -466,6 +541,9 @@ def _cmd_oneshot_agent(
         client,
         workspace,
         tool_mode=client.config.model.tool_mode,
+        tool_exposure=getattr(client.config.model, "tool_exposure", "full"),
+        profile=getattr(client.config, "profile", "coding"),
+        hard_confirm=getattr(client.config, "hard_confirm", True),
         interactive=sys.stdin.isatty(),
         presentation=ui,
         confirmation=ui,

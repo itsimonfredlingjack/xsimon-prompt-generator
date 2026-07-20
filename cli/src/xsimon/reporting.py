@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any
+
 from xsimon.editing import MutationService
 from xsimon.events import EventLedger
 from xsimon.execution import ExecutionService
+
+if TYPE_CHECKING:
+    from xsimon.loop import GoalState
 
 
 def build_change_report(
@@ -149,5 +154,86 @@ def build_change_report(
                 seen.add(u)
     else:
         lines.append("- (none)")
+
+    return "\n".join(lines)
+
+
+def build_operator_delta(
+    *,
+    ledger: EventLedger,
+    goal: GoalState | Any,
+    mutations: MutationService | None = None,
+    execution: ExecutionService | None = None,
+    model_text: str = "",
+) -> str:
+    """Operator profile delta: goal + harness ledger evidence + next step."""
+    base = build_change_report(
+        ledger=ledger,
+        mutations=mutations,
+        execution=execution,
+        model_text=model_text,
+    )
+    criteria = list(getattr(goal, "success_criteria", None) or [])
+    constraints = list(getattr(goal, "constraints", None) or [])
+    incomplete = bool(getattr(goal, "verification_incomplete", False))
+    pending = bool(getattr(goal, "pending_verify", False))
+    user_goal = str(getattr(goal, "user_goal", "") or "")
+
+    lines = [
+        "Delta",
+        f"- Goal: {user_goal[:400] if user_goal else '(none)'}",
+        "- Success criteria:",
+    ]
+    if criteria:
+        for c in criteria:
+            lines.append(f"  - {c}")
+    else:
+        lines.append("  - (none)")
+    if constraints:
+        lines.append("- Constraints:")
+        for c in constraints:
+            lines.append(f"  - {c}")
+    lines.append(
+        f"- Phase: {getattr(getattr(goal, 'phase', None), 'value', getattr(goal, 'phase', '?'))}"
+    )
+    lines.append(
+        f"- Inspect/act/verify events: "
+        f"{getattr(goal, 'inspect_events', 0)}/"
+        f"{getattr(goal, 'act_events', 0)}/"
+        f"{getattr(goal, 'verify_events', 0)}"
+    )
+    if incomplete or pending:
+        lines.append("- Verification: incomplete (harness flag)")
+    else:
+        lines.append("- Verification: ok or not required")
+
+    # Notable host commands from ledger
+    cmds: list[str] = []
+    for ev in ledger.all():
+        if ev.kind in {"command.completed", "validation.completed", "command.failed"}:
+            argv = ev.data.get("argv") or ev.data.get("command")
+            if isinstance(argv, list):
+                cmds.append(" ".join(str(x) for x in argv)[:200])
+            elif argv:
+                cmds.append(str(argv)[:200])
+            code = ev.data.get("exit_code")
+            if code is not None:
+                cmds[-1] = f"{cmds[-1]} — exit={code}"
+    if cmds:
+        lines.append("- Commands:")
+        for c in cmds[-12:]:
+            lines.append(f"  - {c}")
+
+    lines.append("")
+    lines.append(base)
+
+    if incomplete or pending:
+        lines.append("")
+        lines.append("Next")
+        lines.append("- Verification incomplete — re-inspect or re-run checks if needed.")
+    else:
+        lines.append("")
+        lines.append("Next")
+        lines.append("- Done (harness).")
 
     return "\n".join(lines)

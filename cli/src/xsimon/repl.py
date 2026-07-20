@@ -27,17 +27,21 @@ from xsimon.workspace import WorkspaceSettings
 HELP_TEXT = """Commands:
   /help     Show this help
   /health   Check local llama.cpp server health
+  /status   Show runtime status (model, mode, theme, density, session)
   /diff     Show latest pending or successful mutation diff
   /undo     Undo the latest successful mutation (hash-protected)
   /mode     Show or set mode: /mode [agent|chat]
+  /theme    Show, list, or set theme: /theme [list|xsimon|system|mono]
+  /density  Set density: /density compact|comfortable
   /save     Save the current session (semantic state only)
   /sessions List local sessions
   /compact  Compact working context (full transcript preserved)
   /quit     Exit the REPL
 
-Keyboard (interactive UI):
-  Ctrl+C cancel · Ctrl+X H help · Ctrl+X M mode · Ctrl+X D diff
-  Ctrl+X U undo · Ctrl+X Q quit
+Keyboard (Signal Console):
+  Ctrl+C cancel · Ctrl+T transcript · Ctrl+X H help · Ctrl+X M mode
+  Ctrl+X D diff · Ctrl+X U undo · Ctrl+X E expand · Ctrl+X J/K select
+  Ctrl+X Q quit
 
 Anything else is sent as a user message.
 """
@@ -137,6 +141,7 @@ def _run_interactive(
     session_controller: object | None = None,
 ) -> int:
     from xsimon.ui.interactive import InteractivePresentation
+    from xsimon.ui.metrics import UiPreferences
 
     agent_enabled_box = [agent_enabled]
     workspace = None
@@ -144,6 +149,20 @@ def _run_interactive(
     history: list[dict] = []
     cancel_flag = [False]
     sess_box: list = [session_controller]
+    ui_cfg = client.config.ui
+    prefs = UiPreferences(
+        theme=ui_cfg.theme,
+        density=ui_cfg.density,
+        animations=ui_cfg.animations,
+        alternate_screen=ui_cfg.alternate_screen,
+        terminal_title=ui_cfg.terminal_title,
+        live_history_lines=ui_cfg.live_history_lines,
+        redraw_interval_ms=ui_cfg.redraw_interval_ms,
+        show_timestamps=ui_cfg.show_timestamps,
+        color=ui_cfg.color,
+        unicode=ui_cfg.unicode,
+        charset=getattr(ui_cfg, "charset", "auto"),
+    )
 
     def _ensure_session(ws) -> object:
         if sess_box[0] is not None:
@@ -190,6 +209,9 @@ def _run_interactive(
             client,
             workspace,
             tool_mode=client.config.model.tool_mode,
+            tool_exposure=getattr(client.config.model, "tool_exposure", "full"),
+            profile=getattr(client.config, "profile", "coding"),
+            hard_confirm=getattr(client.config, "hard_confirm", True),
             interactive=True,
         )
         ctrl = _ensure_session(workspace)
@@ -200,7 +222,14 @@ def _run_interactive(
             history = [
                 {
                     "role": "system",
-                    "content": build_system_prompt(workspace_label=str(workspace.root)),
+                    "content": build_system_prompt(
+                        workspace_label=str(workspace.root),
+                        workspace=workspace.root,
+                        tool_exposure=getattr(
+                            client.config.model, "tool_exposure", "full"
+                        ),
+                        profile=getattr(client.config, "profile", "coding"),
+                    ),
                 }
             ]
         from xsimon.session_runtime import bind_agent_context
@@ -230,9 +259,14 @@ def _run_interactive(
         return "\n".join(parts)
 
     model_label = client.config.model.model or ""
+    ws_label = str(client.config.workspace) if client.config.workspace else ""
     ui = InteractivePresentation(
         model_label=model_label,
         mode="agent" if agent_enabled else "chat",
+        workspace_label=ws_label,
+        preferences=prefs,
+        unicode=ui_cfg.unicode,
+        color=ui_cfg.color,
         on_cancel=on_cancel,
         on_mode_toggle=on_mode_toggle,
         on_diff=on_diff,
@@ -250,6 +284,7 @@ def _run_interactive(
         try:
             health = client.check_health()
             if health.state is HealthState.OFFLINE:
+                pres.state.online = False
                 pres.show_error(health.message)
             elif health.state is HealthState.LOADING:
                 pres.show_error(health.message)
@@ -258,12 +293,18 @@ def _run_interactive(
                     health.model_ids[0] if health.model_ids else "(undiscovered)"
                 )
                 pres.state.model_label = model
+                pres.state.online = True
                 if agent_enabled_box[0]:
                     ensure_agent()
-                    ws = f" workspace={workspace.root}" if workspace else ""
-                else:
-                    ws = ""
-                pres.show_info(f"Ready. model={model}{ws}")
+                    if workspace is not None:
+                        pres.state.workspace_label = str(workspace.root)
+                # Home shell presents product identity — do not dump a ready line
+                # into the transcript (that produces the empty "◇ ready" void).
+                if hasattr(pres, "refresh_shell_context"):
+                    try:
+                        pres.refresh_shell_context()  # type: ignore[attr-defined]
+                    except Exception:
+                        pass
         except XsimonError as exc:
             pres.show_error(str(exc))
 
@@ -418,6 +459,9 @@ def _run_plain_loop(
             client,
             workspace,
             tool_mode=client.config.model.tool_mode,
+            tool_exposure=getattr(client.config.model, "tool_exposure", "full"),
+            profile=getattr(client.config, "profile", "coding"),
+            hard_confirm=getattr(client.config, "hard_confirm", True),
             interactive=True,
             confirm_input=read if not hasattr(presentation, "request_confirmation") else None,
             presentation=presentation,
@@ -430,7 +474,14 @@ def _run_plain_loop(
             history = hist if hist else [
                 {
                     "role": "system",
-                    "content": build_system_prompt(workspace_label=str(workspace.root)),
+                    "content": build_system_prompt(
+                        workspace_label=str(workspace.root),
+                        workspace=workspace.root,
+                        tool_exposure=getattr(
+                            client.config.model, "tool_exposure", "full"
+                        ),
+                        profile=getattr(client.config, "profile", "coding"),
+                    ),
                 }
             ]
             from xsimon.session_runtime import bind_agent_context
@@ -444,7 +495,14 @@ def _run_plain_loop(
             history = [
                 {
                     "role": "system",
-                    "content": build_system_prompt(workspace_label=str(workspace.root)),
+                    "content": build_system_prompt(
+                        workspace_label=str(workspace.root),
+                        workspace=workspace.root,
+                        tool_exposure=getattr(
+                            client.config.model, "tool_exposure", "full"
+                        ),
+                        profile=getattr(client.config, "profile", "coding"),
+                    ),
                 }
             ]
             from xsimon.context import ContextBudget
@@ -479,7 +537,17 @@ def _run_plain_loop(
             bind_agent_context(agent, sess_box[0])
 
     phase = "agent" if agent_enabled else "chat"
+    profile = str(getattr(client.config, "profile", "coding") or "coding")
     presentation.show_info(f"xsimon Phase 6 ({phase}) — type /help for commands.")
+    if profile == "operator":
+        from xsimon.profile import OPERATOR_RISK_BANNER
+
+        presentation.show_info(OPERATOR_RISK_BANNER)
+    if hasattr(presentation, "state"):
+        try:
+            presentation.state.profile = profile  # type: ignore[attr-defined]
+        except Exception:
+            pass
 
     try:
         health = client.check_health()
@@ -492,9 +560,10 @@ def _run_plain_loop(
                 health.model_ids[0] if health.model_ids else "(undiscovered)"
             )
             ws = f" workspace={workspace.root}" if workspace else ""
-            presentation.show_info(f"Ready. model={model}{ws}")
+            presentation.show_info(f"Ready. model={model}{ws} profile={profile}")
             if hasattr(presentation, "state"):
                 presentation.state.model_label = model  # type: ignore[attr-defined]
+                presentation.state.profile = profile  # type: ignore[attr-defined]
     except XsimonError as exc:
         presentation.show_error(str(exc))
 
@@ -704,7 +773,9 @@ def _handle_slash(
         try:
             tools = None
             if agent is not None and agent_enabled_box[0]:
-                tools = agent.registry.openai_tools()
+                tools = agent.registry.openai_tools(
+                    exposure=getattr(agent, "tool_exposure", None)
+                )
             stats = session_box[0].compact(tools=tools)
             ui.show_info(
                 f"Compacted working context: tier={stats['tier']} "
@@ -734,6 +805,63 @@ def _handle_slash(
             ui.show_error("Usage: /mode [agent|chat]")
         if hasattr(ui, "state"):
             ui.state.mode = "agent" if agent_enabled_box[0] else "chat"  # type: ignore[attr-defined]
+        return None
+    if cmd == "/theme":
+        from xsimon.ui.theme import list_themes
+
+        if len(parts) == 1:
+            current = getattr(getattr(ui, "state", None), "theme_id", None) or getattr(
+                getattr(ui, "prefs", None), "theme", "xsimon"
+            )
+            ui.show_info(f"theme: {current}  (available: {', '.join(list_themes())})")
+            return None
+        arg = parts[1].lower()
+        if arg == "list":
+            ui.show_info("themes: " + ", ".join(list_themes()))
+            return None
+        if arg not in set(list_themes()):
+            ui.show_error("Usage: /theme [list|xsimon|system|mono]")
+            return None
+        if hasattr(ui, "set_theme"):
+            tid = ui.set_theme(arg)  # type: ignore[attr-defined]
+            ui.show_info(f"theme: {tid}")
+        else:
+            ui.show_info(f"theme: {arg} (plain mode — limited styling)")
+        return None
+    if cmd == "/density":
+        if len(parts) < 2 or parts[1].lower() not in {"compact", "comfortable"}:
+            current = getattr(getattr(ui, "state", None), "density", "comfortable")
+            ui.show_info(f"density: {current}  (compact|comfortable)")
+            return None
+        dens = parts[1].lower()
+        if hasattr(ui, "set_density"):
+            ui.set_density(dens)  # type: ignore[attr-defined]
+        elif hasattr(ui, "state"):
+            ui.state.density = dens  # type: ignore[attr-defined]
+        ui.show_info(f"density: {dens}")
+        return None
+    if cmd == "/status":
+        lines = [
+            f"mode: {'agent' if agent_enabled_box[0] else 'chat'}",
+            f"model: {client.config.model.model or '(undiscovered)'}",
+            f"base_url: {client.config.model.base_url}",
+            f"tool_mode: {client.config.model.tool_mode}",
+            f"workspace: {client.config.workspace or '(cwd)'}",
+        ]
+        st = getattr(ui, "state", None)
+        if st is not None:
+            lines.append(f"theme: {getattr(st, 'theme_id', 'xsimon')}")
+            lines.append(f"density: {getattr(st, 'density', 'comfortable')}")
+            lines.append(f"ui_status: {getattr(st, 'status', '')}")
+        if session_box and session_box[0] is not None:
+            doc = getattr(session_box[0], "doc", None)
+            if doc is not None:
+                lines.append(f"session: {getattr(doc, 'session_id', '')}")
+        try:
+            lines.append(format_health(client))
+        except XsimonError as exc:
+            lines.append(f"health: {exc}")
+        ui.show_info("\n".join(lines))
         return None
     ui.show_error(f"Unknown command: {cmd}. Type /help.")
     return None

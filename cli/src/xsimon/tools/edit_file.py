@@ -14,12 +14,12 @@ SCHEMA: dict[str, Any] = {
     "properties": {
         "path": {
             "type": "string",
-            "description": "Workspace-relative path to an existing UTF-8 text file.",
+            "description": "Existing workspace-relative UTF-8 file.",
             "minLength": 1,
         },
         "old_text": {
             "type": "string",
-            "description": "Exact unique text to replace (must match once).",
+            "description": "Exact unique substring to replace (must match once).",
             "minLength": 1,
         },
         "new_text": {
@@ -32,10 +32,8 @@ SCHEMA: dict[str, Any] = {
 }
 
 DESCRIPTION = (
-    "Perform one exact unique-text replacement in an existing UTF-8 file. "
-    "The target must already exist. Never selects among multiple matches; "
-    "never fuzzy-matches. Requires user approval before any mutation. "
-    "Does not overwrite whole files."
+    "Replace one exact unique substring in an existing file. "
+    "Fails if zero or multiple matches. Prefer over whole-file rewrites."
 )
 
 

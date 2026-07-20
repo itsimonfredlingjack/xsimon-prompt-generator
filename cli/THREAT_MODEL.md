@@ -6,6 +6,16 @@ The CLI operates under a **trusted single-user** local model. The operator is
 assumed to control the machine, the active workspace, and the local llama.cpp
 server.
 
+### Profiles (0.10+)
+
+| Profile | Trust assumption |
+|---------|------------------|
+| **coding** (default) | Same as prior releases: confined workspace tools, allowlisted shell, hard blocks for network/install/docker/privilege, confirm on write/shell. |
+| **operator** (opt-in) | Full host trust. Shell may run arbitrary host commands (`bash -lc`, docker, package installers, network tools). Only a short high-risk list requires confirmation. File tools remain workspace-scoped; shell is the escape hatch. **Never enable by default.** |
+
+Selecting operator is an explicit acceptance of machine-wide blast radius. The
+harness shows a risk banner and `OPERATOR · HOST` chrome so the mode is never silent.
+
 ## Application controls
 
 ### Workspace (Phase 3+)
@@ -28,7 +38,9 @@ server.
 * atomic replace/create via `Workspace` only;
 * hash-protected **process-lifetime** undo (not durable across restart).
 
-### Commands (Phase 5)
+### Commands (Phase 5 / operator host policy)
+
+**Coding (default):**
 
 * Model-facing name `shell`, execution with `shell=False` and structured `argv`;
 * deterministic classification; hard-blocked families cannot be approved;
@@ -37,6 +49,15 @@ server.
 * cwd and path arguments workspace-confined;
 * bounded output and timeouts; process-group termination best-effort;
 * **Confirmed** repo tests still execute **repository-controlled code**.
+
+**Operator (`--profile operator`):**
+
+* Host policy allows shell interpreters, network, install, docker, git mutation;
+* optional `command` string runs as `bash -lc` (still subprocess argv, not Python `shell=True`);
+* **Risk tiers (harness):** auto inspection; explain-and-execute for state changes;
+  hard-confirm for sudo/wipe/reboot/firewall flush (`--no-hard-confirm` = YOLO that tier only);
+* sandbox defaults to `off` (user may set `required`);
+* harness loop: inspect-first, consequence line, verify-after-act, delta report.
 
 ### Command isolation (Phase 8 / 8.1)
 
@@ -79,9 +100,10 @@ server.
 ## What this is **not**
 
 * a multi-tenant cloud agent platform;
-* unrestricted shell, install, network tools, Docker-as-a-tool, or destructive Git;
+* coding-mode unrestricted shell (that requires explicit `--profile operator`);
 * MCP, subagents, RAG, or unattended automation;
-* a complete LSM/seccomp profile for every host syscall.
+* a complete LSM/seccomp profile for every host syscall;
+* a safe default for shared or multi-user machines when operator is enabled.
 
 ## Residual risks
 

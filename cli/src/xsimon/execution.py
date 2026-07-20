@@ -24,7 +24,9 @@ from xsimon.command_policy import (
     MIN_TIMEOUT,
     CommandClass,
     CommandClassification,
+    ShellPolicyMode,
     classify_command,
+    max_timeout_for_policy,
     resolve_executable,
     validate_argv_shape,
 )
@@ -32,6 +34,7 @@ from xsimon.events import EventLedger
 from xsimon.permissions import ActionCategory, PermissionEngine, PermissionMode
 from xsimon.protocol import ToolCall, ToolResult, ToolStatus
 from xsimon.redaction import redact, redact_content_text
+from xsimon.risk import RiskTier, risk_tier_for_command
 from xsimon.sandbox import (
     SandboxConfig,
     SandboxMode,
@@ -163,17 +166,29 @@ class CommandResult:
     host_etc_bound: bool = False
     mount_categories: tuple[str, ...] = ()
 
+    def display_command(self) -> str:
+        if self.argv:
+            return " ".join(str(a) for a in self.argv)
+        return self.validation.command or ""
+
     def to_payload(self) -> dict[str, Any]:
+        """Full ledger/UI payload. Prefer to_model_receipt() for model-facing JSON."""
+        dur = round(self.duration_seconds, 4)
+        cmd = self.display_command()
         return {
+            # Canonical receipt contract (section 2) — always present for models
+            "command": cmd,
+            "cwd": self.cwd,
+            "exit_code": self.exit_code,
+            "duration_s": dur,
+            "stdout": self.stdout,
+            "stderr": self.stderr,
+            # Compatibility / harness fields
             "status": self.status,
             "summary": self.summary,
             "argv": list(self.argv),
-            "cwd": self.cwd,
             "classification": self.classification,
-            "exit_code": self.exit_code,
-            "duration_seconds": round(self.duration_seconds, 4),
-            "stdout": self.stdout,
-            "stderr": self.stderr,
+            "duration_seconds": dur,
             "stdout_total_bytes": self.stdout_total_bytes,
             "stderr_total_bytes": self.stderr_total_bytes,
             "truncated": self.truncated,
@@ -208,6 +223,25 @@ class CommandResult:
             "nofile": self.nofile,
             "host_etc_bound": self.host_etc_bound,
             "mount_categories": list(self.mount_categories),
+        }
+
+    def to_model_receipt(self) -> dict[str, Any]:
+        """Compact model-facing receipt: stdout/stderr/exit_code/duration_s + command/cwd."""
+        full = self.to_payload()
+        return {
+            "command": full["command"],
+            "cwd": full["cwd"],
+            "exit_code": full["exit_code"],
+            "duration_s": full["duration_s"],
+            "stdout": full["stdout"],
+            "stderr": full["stderr"],
+            "status": full["status"],
+            "truncated": full["truncated"],
+            "classification": full["classification"],
+            "validation": full["validation"],
+            "error_code": full["error_code"],
+            "sandboxed": full["sandboxed"],
+            "sandbox_backend": full["sandbox_backend"],
         }
 
 
@@ -294,17 +328,33 @@ class ExecutionService:
         permissions: PermissionEngine | None = None,
         ledger: EventLedger | None = None,
         sandbox: SandboxConfig | None = None,
+        shell_policy: str | ShellPolicyMode = ShellPolicyMode.STRICT,
+        hard_confirm: bool = True,
+        profile_operator: bool = False,
     ) -> None:
         self.workspace = workspace
         self.permissions = permissions
         self.ledger = ledger if ledger is not None else EventLedger()
         self.sandbox = sandbox if sandbox is not None else SandboxConfig()
+        if isinstance(shell_policy, ShellPolicyMode):
+            self.shell_policy = shell_policy
+        else:
+            self.shell_policy = ShellPolicyMode(
+                str(shell_policy or ShellPolicyMode.STRICT.value).lower()
+            )
+        # Section 4: HARD_CONFIRM tier (sudo/wipe/reboot). False = YOLO for that tier only.
+        self.hard_confirm = bool(hard_confirm)
+        self.profile_operator = bool(profile_operator)
         self._pending: dict[str, PendingCommand] = {}
         self._last_result: CommandResult | None = None
 
     @property
     def last_result(self) -> CommandResult | None:
         return self._last_result
+
+    @property
+    def is_host_policy(self) -> bool:
+        return self.shell_policy is ShellPolicyMode.HOST
 
     def prepare(
         self,
@@ -320,9 +370,13 @@ class ExecutionService:
             cwd=cwd,
             timeout_seconds=timeout_seconds,
             tool_call_id=call.id,
+            shell_policy=self.shell_policy.value,
         )
 
-        shape = validate_argv_shape(argv)
+        try:
+            shape = validate_argv_shape(argv, policy_mode=self.shell_policy)
+        except TypeError:
+            shape = validate_argv_shape(argv)
         if shape:
             self.ledger.append("command.blocked", reason=shape, argv=list(argv))
             return make_error_result(
@@ -341,21 +395,27 @@ class ExecutionService:
                 summary="timeout_seconds must be an integer",
                 error_code="INVALID_TIMEOUT",
             )
-        if timeout < MIN_TIMEOUT or timeout > MAX_TIMEOUT:
+        max_to = max_timeout_for_policy(self.shell_policy)
+        if timeout < MIN_TIMEOUT or timeout > max_to:
             return make_error_result(
                 call,
                 status=ToolStatus.INVALID,
-                summary=f"timeout_seconds must be {MIN_TIMEOUT}..{MAX_TIMEOUT}",
+                summary=f"timeout_seconds must be {MIN_TIMEOUT}..{max_to}",
                 error_code="INVALID_TIMEOUT",
             )
 
-        classification = classify_command(argv)
+        try:
+            classification = classify_command(argv, policy_mode=self.shell_policy)
+        except TypeError:
+            # Test doubles may still use the old single-arg signature.
+            classification = classify_command(argv)
         self.ledger.append(
             "command.classified",
             category=classification.category.value,
             reason=classification.reason,
             allowed=classification.allowed,
             argv=list(argv),
+            shell_policy=self.shell_policy.value,
         )
         if classification.is_blocked:
             self.ledger.append(
@@ -408,7 +468,13 @@ class ExecutionService:
             )
 
         exe_name = argv[0]
-        exe_path = resolve_executable(exe_name)
+        if self.is_host_policy and ("/" in exe_name or "\\" in exe_name):
+            exe_path = exe_name if Path(exe_name).is_file() else None
+            if exe_path is None:
+                # still try PATH basename
+                exe_path = resolve_executable(Path(exe_name).name)
+        else:
+            exe_path = resolve_executable(exe_name)
         if not exe_path:
             self.ledger.append(
                 "command.blocked",
@@ -541,18 +607,36 @@ class ExecutionService:
             display_command=display,
             sandbox_plan=plan,
         )
+        tier = risk_tier_for_command(
+            classification, list(argv), shell_policy=self.shell_policy
+        )
         self.ledger.append(
             "command.previewed",
             argv=list(argv),
             cwd=cwd_res.relative,
             timeout_seconds=timeout,
             classification=classification.category.value,
+            risk_tier=tier.value,
             fingerprint=fp,
             sandbox_mode=plan.mode,
             sandbox_backend=plan.backend,
             sandboxed=plan.sandboxed,
         )
+        self.ledger.append(
+            "risk.tier",
+            tier=tier.value,
+            tool="shell",
+            classification=classification.category.value,
+            argv=list(argv)[:8],
+        )
         return prepared
+
+    def risk_tier(self, prepared: PreparedCommand) -> RiskTier:
+        return risk_tier_for_command(
+            prepared.classification,
+            list(prepared.argv),
+            shell_policy=self.shell_policy,
+        )
 
     def evaluate_permission(self, prepared: PreparedCommand):
         if self.permissions is None:
@@ -565,9 +649,49 @@ class ExecutionService:
                 matched_grant_id = None
 
             return _D()
+
+        tier = self.risk_tier(prepared)
+        category = ActionCategory.SHELL
+        risk_reason = None
+
+        if tier is RiskTier.HARD_CONFIRM:
+            category = ActionCategory.PRIVILEGE_ESCALATION
+            risk_reason = prepared.classification.reason or "hard_confirm_tier"
+            if not self.hard_confirm:
+                # YOLO: nuclear tier still logged but AUTO
+                self.ledger.append(
+                    "risk.yolo",
+                    tier=tier.value,
+                    argv=list(prepared.argv)[:8],
+                )
+                return self.permissions.evaluate(
+                    ActionCategory.SHELL,
+                    "shell",
+                    f"cmd:{prepared.fingerprint}",
+                    metadata={
+                        "fingerprint": prepared.fingerprint,
+                        "argv": list(prepared.argv),
+                        "cwd": prepared.cwd_relative,
+                        "classification": prepared.classification.category.value,
+                        "timeout": prepared.timeout_seconds,
+                        "shell_policy": self.shell_policy.value,
+                        "risk_tier": tier.value,
+                        "hard_confirm": False,
+                    },
+                    risk_reason="yolo_hard_confirm_disabled",
+                )
+        elif tier is RiskTier.AUTO:
+            # Inspection: force AUTO path via READ-like shell auto
+            category = ActionCategory.SHELL
+            risk_reason = "risk_tier_auto"
+        else:
+            # EXPLAIN_EXECUTE — operator AUTO; coding CONFIRM via SHELL policy
+            category = ActionCategory.SHELL
+            risk_reason = "risk_tier_explain_execute"
+
         # Target binds the exact command fingerprint for narrow grants.
         return self.permissions.evaluate(
-            ActionCategory.SHELL,
+            category,
             "shell",
             f"cmd:{prepared.fingerprint}",
             metadata={
@@ -576,7 +700,11 @@ class ExecutionService:
                 "cwd": prepared.cwd_relative,
                 "classification": prepared.classification.category.value,
                 "timeout": prepared.timeout_seconds,
+                "shell_policy": self.shell_policy.value,
+                "risk_tier": tier.value,
+                "hard_confirm": self.hard_confirm,
             },
+            risk_reason=risk_reason,
         )
 
     def register_pending(
@@ -612,7 +740,13 @@ class ExecutionService:
                 summary="Workspace identity mismatch",
                 termination=ProcessTermination.FAILED_TO_START,
             )
-        if prepared.classification.category in BLOCKED_CLASSES:
+        # Host-policy classes are allowed even if they share naming with blocked strict classes.
+        if (
+            not self.is_host_policy
+            and prepared.classification.category in BLOCKED_CLASSES
+        ) or (
+            self.is_host_policy and not prepared.classification.allowed
+        ):
             return self._fail_result(
                 prepared,
                 status="DENIED",
@@ -1096,7 +1230,8 @@ class ExecutionService:
     def tool_result_from_command(
         self, call: ToolCall, result: CommandResult
     ) -> ToolResult:
-        payload = result.to_payload()
+        receipt = result.to_model_receipt()
+        full = result.to_payload()
         status_map = {
             "SUCCESS": ToolStatus.SUCCESS,
             "FAILED": ToolStatus.FAILED,
@@ -1109,13 +1244,16 @@ class ExecutionService:
         # SUCCESS with truncated still SUCCESS but truncated flag set
         if result.truncated and st is ToolStatus.SUCCESS:
             st = ToolStatus.TRUNCATED
+        code = result.exit_code
+        dur = round(result.duration_seconds, 3)
+        summary = f"exit={code} duration_s={dur} — {result.summary}"
         return ToolResult(
             tool_call_id=call.id,
             name=call.name,
             status=st,
-            summary=result.summary,
-            model_content=json.dumps(redact(payload), ensure_ascii=False),
-            metadata=redact(payload) if isinstance(redact(payload), dict) else {},
+            summary=summary,
+            model_content=json.dumps(redact(receipt), ensure_ascii=False),
+            metadata=redact(full) if isinstance(redact(full), dict) else {},
             error_code=result.error_code,
             retryable=result.retryable,
             truncated=result.truncated,

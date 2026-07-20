@@ -631,8 +631,14 @@ class Workspace:
         *,
         under: str = ".",
         max_paths: int = 200,
+        max_depth: int | None = None,
+        recursive: bool = True,
     ) -> tuple[list[str], int, bool, dict[str, int]]:
         """Return sorted workspace-relative file paths (bounded).
+
+        max_depth: None = unlimited (subject to max_paths). 0 = only files in
+        ``under`` (no subdirs). 1 = under + one level of children, etc.
+        recursive=False is equivalent to max_depth=0.
 
         Returns (paths, total_count, truncated, skip_counts).
         """
@@ -642,6 +648,11 @@ class Workspace:
             start = base.absolute
         else:
             start = self.root
+
+        if not recursive:
+            max_depth = 0
+        # depth_limit: number of directory levels below start we may enter
+        depth_limit = max_depth  # None = unlimited
 
         collected: list[str] = []
         total = 0
@@ -657,6 +668,16 @@ class Workspace:
             if not path_is_inside(self.root, dir_resolved):
                 dirnames[:] = []
                 continue
+
+            try:
+                rel_from_start = dir_resolved.relative_to(start.resolve())
+                current_depth = 0 if str(rel_from_start) == "." else len(rel_from_start.parts)
+            except ValueError:
+                current_depth = 0
+
+            # Do not descend past max_depth (depth is directory levels below start)
+            if depth_limit is not None and current_depth >= depth_limit:
+                dirnames[:] = []
 
             kept: list[str] = []
             for d in sorted(dirnames):

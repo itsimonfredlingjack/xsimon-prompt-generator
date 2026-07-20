@@ -16,6 +16,13 @@ from xsimon.tools import read_file as read_file_mod
 from xsimon.tools import shell as shell_mod
 from xsimon.tools import write_file as write_file_mod
 from xsimon.tools.base import ToolSpec, make_error_result, parse_tool_arguments
+from xsimon.tools.exposure import (
+    ToolExposureMode,
+    estimate_tools_tokens,
+    exposed_tool_names,
+    filter_openai_tools,
+    normalize_exposure_mode,
+)
 from xsimon.workspace import Workspace
 
 ALLOWED_MUTATION_TOOLS = frozenset({"edit_file", "write_file"})
@@ -89,10 +96,7 @@ class ToolRegistry:
         self.register(
             ToolSpec(
                 name="read_file",
-                description=(
-                    "Read a UTF-8 text file from the workspace. "
-                    "Optional start_line/end_line (1-based). Default window 240 lines."
-                ),
+                description=read_file_mod.DESCRIPTION,
                 parameters=read_file_mod.SCHEMA,
                 executor=lambda a, w: read_file_mod.run(
                     ToolCall(id="", name="read_file", arguments_raw=""), a, w
@@ -103,10 +107,7 @@ class ToolRegistry:
         self.register(
             ToolSpec(
                 name="grep",
-                description=(
-                    "Search workspace text files with a regular expression. "
-                    "Returns workspace-relative paths and line numbers."
-                ),
+                description=grep_mod.DESCRIPTION,
                 parameters=grep_mod.SCHEMA,
                 executor=lambda a, w: grep_mod.run(
                     ToolCall(id="", name="grep", arguments_raw=""), a, w
@@ -153,10 +154,61 @@ class ToolRegistry:
         return self._tools.get(name)
 
     def names(self) -> tuple[str, ...]:
+        """All registered backend tool names (not filtered by exposure)."""
         return tuple(sorted(self._tools))
 
-    def openai_tools(self) -> list[dict[str, Any]]:
-        return [self._tools[n].openai_tool() for n in sorted(self._tools)]
+    def openai_tools(
+        self,
+        *,
+        exposure: str | ToolExposureMode | None = None,
+    ) -> list[dict[str, Any]]:
+        """Model-facing schemas, optionally filtered by exposure mode.
+
+        Backend registry is unchanged — only the list sent to the model shrinks.
+        Shell schema/description adapt to host vs strict policy when execution is set.
+        """
+        host = bool(getattr(self.execution, "is_host_policy", False))
+        all_tools: list[dict[str, Any]] = []
+        for n in sorted(self._tools):
+            if n == "shell":
+                policy = "host" if host else "strict"
+                all_tools.append(
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "shell",
+                            "description": shell_mod.description_for_policy(policy),
+                            "parameters": shell_mod.schema_for_policy(policy),
+                        },
+                    }
+                )
+            else:
+                all_tools.append(self._tools[n].openai_tool())
+        if exposure is None:
+            return all_tools
+        return filter_openai_tools(all_tools, exposure)
+
+    def exposed_names(
+        self,
+        exposure: str | ToolExposureMode | None = None,
+    ) -> tuple[str, ...]:
+        allowed = exposed_tool_names(exposure)
+        return tuple(n for n in sorted(self._tools) if n in allowed)
+
+    def tools_token_estimate(
+        self,
+        *,
+        exposure: str | ToolExposureMode | None = None,
+    ) -> int:
+        return estimate_tools_tokens(self.openai_tools(exposure=exposure))
+
+    def is_exposed(
+        self,
+        name: str,
+        exposure: str | ToolExposureMode | None = None,
+    ) -> bool:
+        mode = normalize_exposure_mode(exposure)
+        return name in exposed_tool_names(mode) and name in self._tools
 
     def has_forbidden_tools(self) -> bool:
         return bool(FORBIDDEN_TOOL_NAMES.intersection(self._tools))
@@ -187,7 +239,15 @@ class ToolRegistry:
                 retryable=False,
             )
 
-        args, err, _raw_used = parse_tool_arguments(call.arguments_raw, spec.parameters)
+        # Shell: validate against policy-aware schema so operator `command` is accepted.
+        parse_schema = spec.parameters
+        if call.name == "shell":
+            host = bool(getattr(exec_svc, "is_host_policy", False)) if exec_svc else False
+            if exec_svc is None:
+                host = False
+            parse_schema = shell_mod.schema_for_policy("host" if host else "strict")
+
+        args, err, _raw_used = parse_tool_arguments(call.arguments_raw, parse_schema)
         if err is not None or args is None:
             return make_error_result(
                 call,

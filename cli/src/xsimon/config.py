@@ -28,11 +28,17 @@ DEFAULT_TEMPERATURE = 0.0
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 120.0
 DEFAULT_MAX_RETRIES = 2
 DEFAULT_TOOL_MODE = "native_with_fallback"
+DEFAULT_TOOL_EXPOSURE = "full"
+DEFAULT_PROFILE = "coding"
 
 USER_CONFIG_PATH = Path.home() / ".config" / "xsimon" / "config.toml"
 WORKSPACE_CONFIG_NAME = ".xsimon.toml"
 
 VALID_TOOL_MODES = frozenset({"native", "fallback", "native_with_fallback"})
+VALID_TOOL_EXPOSURE = frozenset(
+    {"full", "explore", "edit", "write", "verify", "read_only"}
+)
+VALID_PROFILES = frozenset({"coding", "operator"})
 
 ENV_MAP: dict[str, str] = {
     "base_url": "XSIMON_BASE_URL",
@@ -44,11 +50,19 @@ ENV_MAP: dict[str, str] = {
     "request_timeout_seconds": "XSIMON_REQUEST_TIMEOUT_SECONDS",
     "max_retries": "XSIMON_MAX_RETRIES",
     "tool_mode": "XSIMON_TOOL_MODE",
+    "tool_exposure": "XSIMON_TOOL_EXPOSURE",
     "workspace": "XSIMON_WORKSPACE",
+    "profile": "XSIMON_PROFILE",
+    "hard_confirm": "XSIMON_HARD_CONFIRM",
 }
 
 VALID_SANDBOX_MODES = frozenset({"auto", "required", "off"})
 VALID_SANDBOX_BACKENDS = frozenset({"auto", "bwrap", "docker", "none"})
+VALID_UI_THEMES = frozenset({"xsimon", "system", "mono"})
+VALID_UI_DENSITIES = frozenset({"compact", "comfortable"})
+VALID_UI_ANIMATIONS = frozenset({"auto", "on", "off"})
+VALID_ALT_SCREEN = frozenset({"auto", "always", "never"})
+VALID_UI_CHARSETS = frozenset({"auto", "unicode", "ascii"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +76,8 @@ class ModelConfig:
     request_timeout_seconds: float = DEFAULT_REQUEST_TIMEOUT_SECONDS
     max_retries: int = DEFAULT_MAX_RETRIES
     tool_mode: str = DEFAULT_TOOL_MODE
+    # Model-facing schema filter (backend tools always registered)
+    tool_exposure: str = DEFAULT_TOOL_EXPOSURE
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,11 +91,20 @@ class WorkspaceConfig:
 
 @dataclass(frozen=True, slots=True)
 class UiConfig:
-    """Minimal UI configuration (Phase 5.5)."""
+    """Signal Console UI configuration (Phase 9)."""
 
     mode: str = "auto"  # auto | interactive | plain
     color: bool = True
     unicode: bool = True
+    theme: str = "xsimon"  # xsimon | system | mono
+    density: str = "comfortable"  # compact | comfortable
+    animations: str = "auto"  # auto | on | off
+    alternate_screen: str = "auto"  # auto | always | never
+    terminal_title: bool = True
+    live_history_lines: int = 1000
+    redraw_interval_ms: int = 50
+    show_timestamps: bool = True
+    charset: str = "auto"  # auto | unicode | ascii — Tethered Relay art
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,6 +157,11 @@ class Config:
     session: SessionConfig = SessionConfig()
     context: ContextConfig = ContextConfig()
     sandbox: SandboxConfig = SandboxConfig()
+    # coding (default, safe) | operator (unrestricted host + harness loop)
+    profile: str = DEFAULT_PROFILE
+    # Section 4: require user confirm for HARD_CONFIRM tier (sudo/wipe/reboot).
+    # False = YOLO for that tier only (still logs risk.yolo). Default True.
+    hard_confirm: bool = True
 
     @property
     def base_url(self) -> str:
@@ -239,7 +269,7 @@ def _coerce_model_fields(raw: Mapping[str, Any], *, source: str) -> dict[str, An
                 coerced[key] = int(value)
             elif key in {"temperature", "request_timeout_seconds"}:
                 coerced[key] = float(value)
-            elif key in {"base_url", "api_key", "model", "tool_mode"}:
+            elif key in {"base_url", "api_key", "model", "tool_mode", "tool_exposure"}:
                 if not isinstance(value, str):
                     raise TypeError(f"{key} must be a string")
                 coerced[key] = value
@@ -288,10 +318,54 @@ def _parse_ui_section(section: Mapping[str, Any], *, source: str) -> dict[str, A
                     f"ui.mode must be auto|interactive|plain in {source}, got {value!r}"
                 )
             out[key] = value
-        elif key in {"color", "unicode"}:
+        elif key == "theme":
+            if not isinstance(value, str) or value not in VALID_UI_THEMES:
+                raise ConfigError(
+                    f"ui.theme must be one of {sorted(VALID_UI_THEMES)} in {source}"
+                )
+            out[key] = value
+        elif key == "density":
+            if not isinstance(value, str) or value not in VALID_UI_DENSITIES:
+                raise ConfigError(
+                    f"ui.density must be compact|comfortable in {source}"
+                )
+            out[key] = value
+        elif key == "animations":
+            if not isinstance(value, str) or value not in VALID_UI_ANIMATIONS:
+                raise ConfigError(
+                    f"ui.animations must be auto|on|off in {source}"
+                )
+            out[key] = value
+        elif key == "alternate_screen":
+            if not isinstance(value, str) or value not in VALID_ALT_SCREEN:
+                raise ConfigError(
+                    f"ui.alternate_screen must be auto|always|never in {source}"
+                )
+            out[key] = value
+        elif key == "charset":
+            if not isinstance(value, str) or value not in VALID_UI_CHARSETS:
+                raise ConfigError(
+                    f"ui.charset must be auto|unicode|ascii in {source}"
+                )
+            out[key] = value
+        elif key in {"color", "unicode", "terminal_title", "show_timestamps"}:
             if not isinstance(value, bool):
                 raise ConfigError(f"ui.{key} must be a boolean in {source}")
             out[key] = value
+        elif key == "live_history_lines":
+            iv = int(value)
+            if iv < 100 or iv > 50_000:
+                raise ConfigError(
+                    f"ui.live_history_lines must be 100–50000 in {source}"
+                )
+            out[key] = iv
+        elif key == "redraw_interval_ms":
+            iv = int(value)
+            if iv < 10 or iv > 1000:
+                raise ConfigError(
+                    f"ui.redraw_interval_ms must be 10–1000 in {source}"
+                )
+            out[key] = iv
         else:
             out[key] = value
     return out
@@ -396,8 +470,10 @@ def load_file_config(
     dict[str, Any],
     dict[str, Any],
     dict[str, Any],
+    str | None,
+    bool | None,
 ]:
-    """Return model, workspace_hint, workspace_settings, ui, session, context, sandbox."""
+    """Return model, workspace_hint, workspace_settings, ui, session, context, sandbox, profile, hard_confirm."""
     data = _load_toml(path)
     model_raw: dict[str, Any] = {}
     ws_settings: dict[str, Any] = {}
@@ -405,6 +481,8 @@ def load_file_config(
     session_settings: dict[str, Any] = {}
     context_settings: dict[str, Any] = {}
     sandbox_settings: dict[str, Any] = {}
+    profile: str | None = None
+    hard_confirm: bool | None = None
     if "model" in data:
         if not isinstance(data["model"], dict):
             raise ConfigError(f"[model] must be a table in {path}")
@@ -427,9 +505,26 @@ def load_file_config(
         if not isinstance(data["sandbox"], dict):
             raise ConfigError(f"[sandbox] must be a table in {path}")
         sandbox_settings = _parse_sandbox_section(data["sandbox"], source=str(path))
+    if "profile" in data and data["profile"] is not None:
+        if not isinstance(data["profile"], str):
+            raise ConfigError(f"profile must be a string in {path}")
+        profile = data["profile"].strip().lower()
+    if "hard_confirm" in data and data["hard_confirm"] is not None:
+        if not isinstance(data["hard_confirm"], bool):
+            raise ConfigError(f"hard_confirm must be a boolean in {path}")
+        hard_confirm = bool(data["hard_confirm"])
     top_known = {f.name for f in fields(ModelConfig)}
     for key, value in data.items():
-        if key in {"model", "workspace", "ui", "session", "context", "sandbox"}:
+        if key in {
+            "model",
+            "workspace",
+            "ui",
+            "session",
+            "context",
+            "sandbox",
+            "profile",
+            "hard_confirm",
+        }:
             continue
         if key in top_known:
             model_raw[key] = value
@@ -452,6 +547,8 @@ def load_file_config(
         session_settings,
         context_settings,
         sandbox_settings,
+        profile,
+        hard_confirm,
     )
 
 
@@ -459,7 +556,7 @@ def load_env_overrides(env: Mapping[str, str] | None = None) -> dict[str, Any]:
     env = env if env is not None else os.environ
     raw: dict[str, Any] = {}
     for field_name, env_name in ENV_MAP.items():
-        if field_name == "workspace":
+        if field_name in {"workspace", "profile"}:
             continue
         if env_name in env and env[env_name] != "":
             raw[field_name] = env[env_name]
@@ -493,6 +590,9 @@ def load_config(
     session_cfg = SessionConfig()
     context_cfg = ContextConfig()
     sandbox_cfg = SandboxConfig()
+    profile = DEFAULT_PROFILE
+    hard_confirm = True
+    sandbox_mode_explicit = False
 
     # 5 → already defaults
     # 4 user config
@@ -505,6 +605,8 @@ def load_config(
             user_sess,
             user_ctx,
             user_sbx,
+            user_profile,
+            user_hard_confirm,
         ) = load_file_config(user_path)
         model = _merge_model(model, user_model)
         if user_ws_settings:
@@ -517,6 +619,12 @@ def load_config(
             context_cfg = replace(context_cfg, **user_ctx)
         if user_sbx:
             sandbox_cfg = replace(sandbox_cfg, **user_sbx)
+            if "mode" in user_sbx:
+                sandbox_mode_explicit = True
+        if user_profile:
+            profile = user_profile
+        if user_hard_confirm is not None:
+            hard_confirm = user_hard_confirm
         if resolved_workspace is None and user_ws is not None:
             resolved_workspace = user_ws.expanduser().resolve()
 
@@ -532,6 +640,8 @@ def load_config(
                 file_sess,
                 file_ctx,
                 file_sbx,
+                file_profile,
+                file_hard_confirm,
             ) = load_file_config(ws_file)
             model = _merge_model(model, ws_model)
             if file_ws_settings:
@@ -544,10 +654,21 @@ def load_config(
                 context_cfg = replace(context_cfg, **file_ctx)
             if file_sbx:
                 sandbox_cfg = replace(sandbox_cfg, **file_sbx)
+                if "mode" in file_sbx:
+                    sandbox_mode_explicit = True
+            if file_profile:
+                profile = file_profile
+            if file_hard_confirm is not None:
+                hard_confirm = file_hard_confirm
 
     # 2 environment
     env_model = load_env_overrides(env)
     model = _merge_model(model, env_model)
+    if env.get("XSIMON_PROFILE"):
+        profile = env["XSIMON_PROFILE"].strip().lower()
+    if env.get("XSIMON_HARD_CONFIRM") is not None:
+        val = env["XSIMON_HARD_CONFIRM"].strip().lower()
+        hard_confirm = val in {"1", "true", "yes", "on"}
     if env.get("XSIMON_FOLLOW_INTERNAL_SYMLINKS") is not None:
         val = env["XSIMON_FOLLOW_INTERNAL_SYMLINKS"].strip().lower()
         if val in {"1", "true", "yes", "on"}:
@@ -561,6 +682,41 @@ def load_config(
                 f"XSIMON_UI_MODE must be auto|interactive|plain, got {mode!r}"
             )
         ui_cfg = replace(ui_cfg, mode=mode)
+    if env.get("XSIMON_UI_THEME"):
+        theme = env["XSIMON_UI_THEME"].strip().lower()
+        if theme not in VALID_UI_THEMES:
+            raise ConfigError(
+                f"XSIMON_UI_THEME must be one of {sorted(VALID_UI_THEMES)}, got {theme!r}"
+            )
+        ui_cfg = replace(ui_cfg, theme=theme)
+    if env.get("XSIMON_UI_DENSITY"):
+        dens = env["XSIMON_UI_DENSITY"].strip().lower()
+        if dens not in VALID_UI_DENSITIES:
+            raise ConfigError(
+                f"XSIMON_UI_DENSITY must be compact|comfortable, got {dens!r}"
+            )
+        ui_cfg = replace(ui_cfg, density=dens)
+    if env.get("XSIMON_ANIMATIONS"):
+        anim = env["XSIMON_ANIMATIONS"].strip().lower()
+        if anim not in VALID_UI_ANIMATIONS:
+            raise ConfigError(
+                f"XSIMON_ANIMATIONS must be auto|on|off, got {anim!r}"
+            )
+        ui_cfg = replace(ui_cfg, animations=anim)
+    if env.get("XSIMON_ALTERNATE_SCREEN"):
+        alt = env["XSIMON_ALTERNATE_SCREEN"].strip().lower()
+        if alt not in VALID_ALT_SCREEN:
+            raise ConfigError(
+                f"XSIMON_ALTERNATE_SCREEN must be auto|always|never, got {alt!r}"
+            )
+        ui_cfg = replace(ui_cfg, alternate_screen=alt)
+    if env.get("XSIMON_CHARSET"):
+        cs = env["XSIMON_CHARSET"].strip().lower()
+        if cs not in VALID_UI_CHARSETS:
+            raise ConfigError(
+                f"XSIMON_CHARSET must be auto|unicode|ascii, got {cs!r}"
+            )
+        ui_cfg = replace(ui_cfg, charset=cs)
     if env.get("XSIMON_SESSION_AUTOSAVE") is not None:
         val = env["XSIMON_SESSION_AUTOSAVE"].strip().lower()
         session_cfg = replace(
@@ -573,6 +729,7 @@ def load_config(
                 f"XSIMON_SANDBOX_MODE must be auto|required|off, got {mode!r}"
             )
         sandbox_cfg = replace(sandbox_cfg, mode=mode)
+        sandbox_mode_explicit = True
     if env.get("XSIMON_SANDBOX_BACKEND"):
         backend = env["XSIMON_SANDBOX_BACKEND"].strip().lower()
         if backend not in VALID_SANDBOX_BACKENDS:
@@ -597,6 +754,35 @@ def load_config(
             if mode not in {"auto", "interactive", "plain"}:
                 raise ConfigError(f"ui mode must be auto|interactive|plain, got {mode!r}")
             ui_cfg = replace(ui_cfg, mode=mode)
+        if "ui_theme" in clean:
+            theme = str(clean["ui_theme"]).strip().lower()
+            if theme not in VALID_UI_THEMES:
+                raise ConfigError(
+                    f"ui theme must be one of {sorted(VALID_UI_THEMES)}, got {theme!r}"
+                )
+            ui_cfg = replace(ui_cfg, theme=theme)
+        if "ui_density" in clean:
+            dens = str(clean["ui_density"]).strip().lower()
+            if dens not in VALID_UI_DENSITIES:
+                raise ConfigError(f"ui density must be compact|comfortable, got {dens!r}")
+            ui_cfg = replace(ui_cfg, density=dens)
+        if "animations" in clean:
+            anim = str(clean["animations"]).strip().lower()
+            if anim not in VALID_UI_ANIMATIONS:
+                raise ConfigError(f"animations must be auto|on|off, got {anim!r}")
+            ui_cfg = replace(ui_cfg, animations=anim)
+        if "alternate_screen" in clean:
+            alt = str(clean["alternate_screen"]).strip().lower()
+            if alt not in VALID_ALT_SCREEN:
+                raise ConfigError(
+                    f"alternate_screen must be auto|always|never, got {alt!r}"
+                )
+            ui_cfg = replace(ui_cfg, alternate_screen=alt)
+        if "charset" in clean:
+            cs = str(clean["charset"]).strip().lower()
+            if cs not in VALID_UI_CHARSETS:
+                raise ConfigError(f"charset must be auto|unicode|ascii, got {cs!r}")
+            ui_cfg = replace(ui_cfg, charset=cs)
         if "sandbox_mode" in clean:
             mode = str(clean["sandbox_mode"]).strip().lower()
             if mode not in VALID_SANDBOX_MODES:
@@ -604,6 +790,7 @@ def load_config(
                     f"sandbox mode must be auto|required|off, got {mode!r}"
                 )
             sandbox_cfg = replace(sandbox_cfg, mode=mode)
+            sandbox_mode_explicit = True
         if "sandbox_backend" in clean:
             backend = str(clean["sandbox_backend"]).strip().lower()
             if backend not in VALID_SANDBOX_BACKENDS:
@@ -612,6 +799,14 @@ def load_config(
                     f"{sorted(VALID_SANDBOX_BACKENDS)}, got {backend!r}"
                 )
             sandbox_cfg = replace(sandbox_cfg, backend=backend)
+        if "profile" in clean:
+            profile = str(clean["profile"]).strip().lower()
+        if "hard_confirm" in clean:
+            hard_confirm = bool(clean["hard_confirm"])
+
+    # Operator preset: sandbox off unless user explicitly set sandbox mode
+    if profile == "operator" and not sandbox_mode_explicit and sandbox_cfg.mode == "auto":
+        sandbox_cfg = replace(sandbox_cfg, mode="off")
 
     # Hard invariant
     ws_cfg = replace(ws_cfg, allow_external_reads=False)
@@ -633,8 +828,31 @@ def load_config(
         raise ConfigError(
             f"tool_mode must be one of {sorted(VALID_TOOL_MODES)}, got {model.tool_mode!r}"
         )
+    if model.tool_exposure not in VALID_TOOL_EXPOSURE:
+        raise ConfigError(
+            f"tool_exposure must be one of {sorted(VALID_TOOL_EXPOSURE)}, "
+            f"got {model.tool_exposure!r}"
+        )
+    if profile not in VALID_PROFILES:
+        raise ConfigError(
+            f"profile must be one of {sorted(VALID_PROFILES)}, got {profile!r}"
+        )
     if ui_cfg.mode not in {"auto", "interactive", "plain"}:
         raise ConfigError(f"ui.mode invalid: {ui_cfg.mode!r}")
+    if ui_cfg.theme not in VALID_UI_THEMES:
+        raise ConfigError(f"ui.theme invalid: {ui_cfg.theme!r}")
+    if ui_cfg.density not in VALID_UI_DENSITIES:
+        raise ConfigError(f"ui.density invalid: {ui_cfg.density!r}")
+    if ui_cfg.animations not in VALID_UI_ANIMATIONS:
+        raise ConfigError(f"ui.animations invalid: {ui_cfg.animations!r}")
+    if ui_cfg.alternate_screen not in VALID_ALT_SCREEN:
+        raise ConfigError(f"ui.alternate_screen invalid: {ui_cfg.alternate_screen!r}")
+    if ui_cfg.charset not in VALID_UI_CHARSETS:
+        raise ConfigError(f"ui.charset invalid: {ui_cfg.charset!r}")
+    if ui_cfg.live_history_lines < 100 or ui_cfg.live_history_lines > 50_000:
+        raise ConfigError("ui.live_history_lines must be 100–50000")
+    if ui_cfg.redraw_interval_ms < 10 or ui_cfg.redraw_interval_ms > 1000:
+        raise ConfigError("ui.redraw_interval_ms must be 10–1000")
     if sandbox_cfg.mode not in VALID_SANDBOX_MODES:
         raise ConfigError(f"sandbox.mode invalid: {sandbox_cfg.mode!r}")
     if sandbox_cfg.backend not in VALID_SANDBOX_BACKENDS:
@@ -670,4 +888,6 @@ def load_config(
         session=session_cfg,
         context=context_cfg,
         sandbox=sandbox_cfg,
+        profile=profile,
+        hard_confirm=hard_confirm,
     )

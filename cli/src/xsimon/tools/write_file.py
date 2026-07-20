@@ -14,12 +14,12 @@ SCHEMA: dict[str, Any] = {
     "properties": {
         "path": {
             "type": "string",
-            "description": "Workspace-relative path for a new file (must not exist).",
+            "description": "New workspace-relative path (must not exist).",
             "minLength": 1,
         },
         "content": {
             "type": "string",
-            "description": "Complete new file content (UTF-8 text).",
+            "description": "Full UTF-8 file content.",
         },
     },
     "required": ["path", "content"],
@@ -27,8 +27,7 @@ SCHEMA: dict[str, Any] = {
 }
 
 DESCRIPTION = (
-    "Create a new UTF-8 text file only. Never overwrites an existing path. "
-    "Parent directories must already exist. Requires user approval before creation."
+    "Create a new UTF-8 file only (never overwrite). Parents must exist."
 )
 
 
