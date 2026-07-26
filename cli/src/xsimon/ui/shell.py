@@ -227,45 +227,23 @@ def format_operator_status(
     unicode: bool = True,
     profile: str = "coding",
 ) -> str:
-    """Thin operator truth line: LOCAL · model · ctx · repo · branch · approval · state.
+    """Secondary header detail: context + live session state only.
 
-    Presentation only — never semantic authority.
+  Identity (LOCAL, model, profile, approval) lives on the working header line;
+  path, branch, and agent/chat mode live in the workspace bar. Presentation
+  only — never semantic authority.
     """
-    model_s = shorten_model_name(model) if model else "model?"
-    ws = compact_workspace(workspace)
-    local = "LOCAL" if online else "OFFLINE"
-    if str(profile).lower() == "operator":
-        local = "OPERATOR · HOST"
-        if not online:
-            local = "OPERATOR · OFFLINE"
-    parts: list[str] = [local, model_s]
+    _ = (model, workspace, branch, online, mode, approval, profile, unicode)
+    parts: list[str] = []
     if context_label:
-        parts.append(context_label if context_label.startswith("ctx") else f"ctx {context_label}")
-    # Prefer short repo name
-    repo = Path(ws).name if ws not in {"", "~"} else ws
-    parts.append(repo)
-    if branch:
-        parts.append(branch)
-    if approval:
-        parts.append(f"approval {approval}")
+        parts.append(
+            context_label if context_label.startswith("ctx") else f"ctx {context_label}"
+        )
     if session_state:
         parts.append(session_state)
-    elif mode:
-        parts.append(mode)
     line = " · ".join(parts)
-    if width < 48:
-        short = " · ".join([local, model_s, mode or "agent"])
-        return short[:width] if width > 0 else short
-    if len(line) > width:
-        # Drop approval then session_state
-        core = " · ".join(
-            p
-            for p in [local, model_s, context_label or None, repo, branch or None, mode]
-            if p
-        )
-        if len(core) > width:
-            core = " · ".join(p for p in [local, model_s, repo, mode] if p)
-        return core[:width]
+    if width > 0 and len(line) > width:
+        return line[:width]
     return line
 
 
@@ -285,48 +263,42 @@ def format_working_header(
 ) -> str:
     """Compact identity chrome once conversation work has started.
 
-    Full Tethered Relay body stays on home only. Working uses compact sensor
-    plus a dense operator status line (Helix/Codex-style truth surface).
+    Full Tethered Relay body stays on home only. Line 1: brand · LOCAL · model ·
+    profile · approval. Optional line 2: context and live session state only.
     """
+    _ = (workspace, branch, mode)
     face = face_mark(unicode=unicode)
     left = f"  {face}─ xsimon" if unicode else f"  {face}- xsimon"
     sym = get_symbols(unicode=unicode)
+    model_s = shorten_model_name(model) if model else "model?"
     if str(profile).lower() == "operator":
         local = (
             f"{sym.failed} OPERATOR · HOST"
             if not online
             else f"{sym.decision} OPERATOR · HOST"
         )
+        approval_bit = "auto*"
     else:
         local = f"{sym.ready} LOCAL" if online else f"{sym.failed} OFFLINE"
+        approval_bit = f"approval {approval}" if approval else ""
+    identity_parts = [local, model_s, profile or "coding"]
+    if approval_bit:
+        identity_parts.append(approval_bit)
+    identity = " · ".join(identity_parts)
     if width < 48:
         return f"{left}  {local}"
 
-    status = format_operator_status(
-        model=model,
-        workspace=workspace,
-        branch=branch,
-        online=online,
-        mode=mode,
+    pad = max(1, width - len(left) - len(identity) - 2)
+    line1 = f"{left}{' ' * pad}{identity}"
+    detail = format_operator_status(
         context_label=context_label,
-        approval=approval if str(profile).lower() != "operator" else "auto*",
         session_state=session_state,
-        width=max(20, width - len(left) - 3),
+        width=max(20, width - 4),
         unicode=unicode,
-        profile=profile,
     )
-    # Prefer status as the primary truth; keep brand mark on the left
-    if width >= 64:
-        # Two-line: brand+LOCAL, then operator status
-        right_parts = [local]
-        if branch and width >= 80:
-            right_parts.append(branch)
-        right = " · ".join(right_parts)
-        pad = max(1, width - len(left) - len(right) - 2)
-        line1 = f"{left}{' ' * pad}{right}"
-        return f"{line1}\n{status}"
-    pad = max(1, width - len(left) - len(local) - 2)
-    return f"{left}{' ' * pad}{local}\n{status}"
+    if detail:
+        return f"{line1}\n  {detail}"
+    return line1
 
 
 def format_workspace_bar(
@@ -340,17 +312,12 @@ def format_workspace_bar(
     approval: str = "",
 ) -> str:
     """Persistent context strip above the composer (home and working)."""
+    _ = (context_label, approval, unicode)
     ws = compact_workspace(workspace)
     left = ws
     if branch:
         left = f"{ws}  [{branch}]"
-    right_parts: list[str] = []
-    if context_label:
-        right_parts.append(context_label)
-    if approval:
-        right_parts.append(f"approval {approval}")
-    right_parts.append(mode)
-    right = " · ".join(right_parts)
+    right = mode
     if width < 40:
         return left
     pad = max(1, width - len(left) - len(right) - 2)
@@ -372,7 +339,7 @@ def format_shell_footer(
     else:
         left = "Ctrl+C cancel · Ctrl+X actions · Ctrl+T transcript"
 
-    parts = [state.mode]
+    parts: list[str] = []
     st = state.status.value
     if state.status.name != "IDLE" or not home:
         if home:
@@ -418,7 +385,9 @@ def _home_line_style(line: str, _i: int) -> str:
     if s.startswith("xsimon /") or "xsimon /" in s:
         return "class:brand"
     # Brand lockup / mascot rows often include the signal mark or "xsimon"
-    if "xsimon" in s.lower() and ("Local coding" in s or s.startswith("xsimon") or "▰" in s or "o-o" in s):
+    if "xsimon" in s.lower() and (
+        "Local coding" in s or s.startswith("xsimon") or "▰" in s or "o-o" in s
+    ):
         return "class:brand"
     if s in {"WORKSPACE", "START A TASK", "TIP"}:
         return "class:text.muted"

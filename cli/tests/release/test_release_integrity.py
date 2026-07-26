@@ -153,18 +153,82 @@ def test_source_manifest_excludes_generated_paths():
         assert frag not in joined, f"forbidden fragment {frag!r} in source walk"
 
 
+# Known package-manager lockfiles: intentional UTF-8 text provenance for
+# reproducible installs. Name-scoped (not a blanket ".lock" exemption).
+ALLOWED_TEXT_LOCKFILE_NAMES = frozenset(
+    {
+        "uv.lock",
+        "poetry.lock",
+        "Pipfile.lock",
+    }
+)
+
+_ALLOWED_SOURCE_SUFFIXES = frozenset(
+    {
+        ".py",
+        ".md",
+        ".toml",
+        ".txt",
+        "",  # .gitignore
+    }
+)
+
+
+def _is_allowed_text_lockfile(path: Path) -> bool:
+    """True when *path* is a known lockfile name and decodes as UTF-8 text."""
+    if path.name not in ALLOWED_TEXT_LOCKFILE_NAMES:
+        return False
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return False
+    if b"\x00" in raw[:8192]:
+        return False
+    try:
+        raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
 def test_no_unexpected_binaries_in_source_walk():
     for path in _iter_source_files():
         # All intended release files are text (Python, TOML, Markdown, gitignore)
-        assert path.suffix in {
-            ".py",
-            ".md",
-            ".toml",
-            ".txt",
-            "",  # .gitignore
-        } or path.name == ".gitignore", f"unexpected file type: {path}"
+        # plus known package-manager lockfiles that are UTF-8 text.
+        allowed = (
+            path.suffix in _ALLOWED_SOURCE_SUFFIXES
+            or path.name == ".gitignore"
+            or _is_allowed_text_lockfile(path)
+        )
+        assert allowed, f"unexpected file type: {path}"
         size = path.stat().st_size
         assert size < 500_000, f"oversized source file {path} ({size} bytes)"
+
+
+def test_text_lockfile_allowlist_is_name_scoped_not_blanket_lock_suffix(
+    tmp_path: Path, monkeypatch
+):
+    """Regression: only known lockfile *names* that are UTF-8 text are allowed.
+
+    A random ``*.lock`` binary (or non-allowlisted name) must still fail.
+    """
+    # Point the walk at a synthetic tree with a bad lock-like file.
+    fake_root = tmp_path / "cli_tree"
+    fake_root.mkdir()
+    (fake_root / "pyproject.toml").write_text("[project]\nname='x'\n", encoding="utf-8")
+    (fake_root / "evil.lock").write_bytes(b"\x00\x01\x02binary-not-a-lockfile")
+    # Valid uv.lock text must be accepted by the helper
+    good = tmp_path / "uv.lock"
+    good.write_text("version = 1\n", encoding="utf-8")
+    assert _is_allowed_text_lockfile(good)
+    bad_name = tmp_path / "evil.lock"
+    bad_name.write_text("version = 1\n", encoding="utf-8")
+    assert not _is_allowed_text_lockfile(bad_name)
+    # Binary content under an allowed name is rejected
+    bin_named = tmp_path / "lockbin" / "uv.lock"
+    bin_named.parent.mkdir()
+    bin_named.write_bytes(b"\x00\xff\xfe not text")
+    assert not _is_allowed_text_lockfile(bin_named)
 
 
 def test_no_absolute_dev_paths_in_pyproject():

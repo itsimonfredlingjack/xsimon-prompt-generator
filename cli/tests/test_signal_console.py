@@ -491,15 +491,83 @@ def test_system_notice_alone_keeps_home():
 
 
 def test_working_header_has_brand_lockup():
-    from xsimon.ui.shell import format_working_header
+    from xsimon.ui.shell import format_working_header, format_workspace_bar
     from xsimon.ui.symbols import face_mark
 
     h = format_working_header(
-        online=True, branch="main", width=80, unicode=True
+        online=True, branch="main", width=80, unicode=True, model="gemma"
     )
     assert face_mark(unicode=True) in h
     assert "xsimon" in h
     assert "LOCAL" in h
+    assert h.count("LOCAL") == 1
+    bar = format_workspace_bar(
+        workspace="/home/simon/proj",
+        branch="main",
+        mode="agent",
+        width=80,
+    )
+    assert "agent" in bar
+    assert "main" in bar
+    assert "approval" not in bar
+
+
+@pytest.mark.skipif(
+    __import__("xsimon.ui.interactive", fromlist=["HAS_PROMPT_TOOLKIT"]).HAS_PROMPT_TOOLKIT
+    is False,
+    reason="prompt_toolkit missing",
+)
+def test_composer_placeholder_not_in_buffer_or_prompt():
+    from xsimon.ui.interactive import InteractivePresentation
+    from xsimon.ui.shell import format_shell_footer
+
+    ui = InteractivePresentation(mode="agent")
+    ui.show_user_message("hello")  # leave home so working placeholder applies
+    assert ui._input_buffer.text == ""  # noqa: SLF001
+    prompt = "".join(t for _, t in ui._composer_prompt_fragments())  # noqa: SLF001
+    assert "Steer" not in prompt
+    assert prompt.endswith("› ")
+    ph = ui._composer_placeholder_text()  # noqa: SLF001
+    assert "Steer" in ph
+    ui._input_buffer.text = "x"  # noqa: SLF001
+    assert ui._input_buffer.text == "x"  # noqa: SLF001
+    ui._input_buffer.text = ""  # noqa: SLF001
+    assert "Steer" in ui._composer_placeholder_text()  # noqa: SLF001
+    footer = format_shell_footer(ui.state, home=False)
+    assert "agent" not in footer.split("    ")[-1]
+
+
+@pytest.mark.skipif(
+    __import__("xsimon.ui.interactive", fromlist=["HAS_PROMPT_TOOLKIT"]).HAS_PROMPT_TOOLKIT
+    is False,
+    reason="prompt_toolkit missing",
+)
+def test_workspace_bar_tracks_mode_toggle():
+    from xsimon.ui.interactive import InteractivePresentation
+
+    ui = InteractivePresentation(mode="agent")
+    bar = ui._workspace_bar_text()  # noqa: SLF001
+    bar_text = bar if isinstance(bar, str) else "".join(t for _, t in bar)
+    assert bar_text.rstrip().endswith("agent")
+    ui.state.mode = "chat"  # type: ignore[assignment]
+    bar2 = ui._workspace_bar_text()  # noqa: SLF001
+    bar_text2 = bar2 if isinstance(bar2, str) else "".join(t for _, t in bar2)
+    assert bar_text2.rstrip().endswith("chat")
+    assert not bar_text2.rstrip().endswith("agent")
+
+
+@pytest.mark.skipif(
+    __import__("xsimon.ui.interactive", fromlist=["HAS_PROMPT_TOOLKIT"]).HAS_PROMPT_TOOLKIT
+    is False,
+    reason="prompt_toolkit missing",
+)
+def test_composer_placeholder_ascii_mode():
+    from xsimon.ui.interactive import InteractivePresentation
+
+    ui = InteractivePresentation(unicode=False)
+    prompt = "".join(t for _, t in ui._composer_prompt_fragments())  # noqa: SLF001
+    assert prompt.endswith("> ")
+    assert ui._composer_placeholder_text()  # noqa: SLF001
 
 
 def test_home_includes_signal_agent_figure():
@@ -577,7 +645,315 @@ def test_user_cell_is_soft_weight():
     s = UIState()
     append_user_task(s, "Find the bug")
     text = format_cell(s.committed_cells[0], unicode=True)
-    assert "user  task" in text
+    assert "you" in text
     assert "Find the bug" in text
     assert "╭" not in text
     assert "╰" not in text
+
+
+# --- Command / mutation / approval outcome honesty ---
+
+
+def test_cancelled_tool_timeline_does_not_use_success_signal():
+    """Cancel mid-tool must not render verified/success tool timeline."""
+    from xsimon.ui.presentation import PresentationKind, read_cell_presentation
+    from xsimon.ui.renderables import format_cell
+    from xsimon.ui.symbols import get_symbols
+
+    s = UIState()
+    reduce_event(s, "tool.started", {"tool": "read_file", "path": "a.py"})
+    assert s.active_cell is not None
+    assert s.active_cell.kind is CellKind.TOOL_GROUP
+    reduce_event(s, "agent.terminated", {"reason": "cancelled"})
+    assert s.active_cell is None
+    groups = [c for c in s.committed_cells if c.kind is CellKind.TOOL_GROUP]
+    assert len(groups) == 1
+    cell = groups[0]
+    assert cell.status is CellStatus.CANCELLED
+    pres = read_cell_presentation(cell)
+    assert pres.kind is PresentationKind.TOOL_STEP
+    text = format_cell(cell, unicode=True)
+    head = text.splitlines()[0]
+    sym = get_symbols(unicode=True)
+    assert "cancelled" in head.lower()
+    assert head.startswith(sym.failed) or head.startswith("!")
+    assert not head.startswith(sym.verified)
+    assert "class:status.success" not in text  # plain path has no classes
+    # Multi-tool cancel
+    s2 = UIState()
+    reduce_event(s2, "tool.started", {"tool": "list_files"})
+    reduce_event(
+        s2,
+        "tool.completed",
+        {"tool": "list_files", "paths": ["a"], "count": 1, "total": 1},
+    )
+    reduce_event(s2, "tool.started", {"tool": "grep", "pattern": "x"})
+    reduce_event(s2, "agent.terminated", {"reason": "cancelled"})
+    multi = [c for c in s2.committed_cells if c.kind is CellKind.TOOL_GROUP][-1]
+    assert multi.status is CellStatus.CANCELLED
+    mhead = format_cell(multi, unicode=True).splitlines()[0]
+    assert "cancelled" in mhead.lower()
+    assert not mhead.startswith(sym.verified)
+    ascii_head = format_cell(cell, unicode=False).splitlines()[0]
+    assert ascii_head.startswith(get_symbols(unicode=False).failed)
+
+
+def test_command_outcomes_are_human_and_not_double_exit():
+    from xsimon.ui.presentation import read_cell_presentation
+    from xsimon.ui.renderables import format_cell
+    from xsimon.ui.state import append_command_stream
+
+    cases = [
+        ("command.completed", {"argv": ["true"], "exit_code": 0}, "completed", "exit 0"),
+        ("command.failed", {"argv": ["false"], "exit_code": 1}, "failed", "exit 1"),
+        ("command.timed_out", {"argv": ["sleep", "9"]}, "timed out", None),
+        ("command.cancelled", {"argv": ["sleep", "9"]}, "cancelled", None),
+        ("command.denied", {"argv": ["rm", "-rf", "/"]}, "denied", None),
+        ("command.blocked", {"argv": ["sudo", "reboot"]}, "blocked", None),
+    ]
+    for kind, data, needle, exit_needle in cases:
+        s = UIState()
+        reduce_event(s, "command.started", {"argv": data["argv"]})
+        if kind == "command.completed":
+            append_command_stream(s, stream="stdout", text="ok\n")
+        reduce_event(s, kind, data)
+        cell = s.committed_cells[-1]
+        text = format_cell(cell)
+        head = text.splitlines()[0]
+        assert needle in head, f"{kind}: missing {needle!r} in {head!r}"
+        assert "command." not in head, f"{kind}: raw event kind leaked: {head!r}"
+        # Never double-print exit (e.g. "exit=0 · exit 0")
+        assert head.count("exit") <= 1, f"{kind}: double exit in {head!r}"
+        if exit_needle:
+            assert exit_needle in head
+        if kind == "command.completed":
+            assert cell.meta.get("exit_code") == 0
+            assert read_cell_presentation(cell).exit_code == 0
+            assert "collapsed" in text  # stdout present, collapsed by default
+            cell.expanded = True
+            assert "ok" in format_cell(cell)
+
+
+def test_mutation_denied_summary_is_human():
+    from xsimon.ui.renderables import format_cell
+
+    s = UIState()
+    reduce_event(
+        s,
+        "mutation.previewed",
+        {"path": "a.py", "preview": "+x\n-y", "category": "WRITE"},
+    )
+    reduce_event(s, "mutation.denied", {"path": "a.py"})
+    cell = s.committed_cells[-1]
+    assert cell.kind is CellKind.EDIT_RESULT
+    assert cell.status is CellStatus.DENIED
+    assert cell.summary == "denied"
+    text = format_cell(cell)
+    assert "denied" in text
+    assert "mutation.denied" not in text
+
+
+def test_edit_result_expanded_uses_diff_signal_grammar():
+    from xsimon.ui.renderables import format_cell
+
+    s = UIState()
+    reduce_event(
+        s,
+        "mutation.previewed",
+        {
+            "path": "a.py",
+            "preview": "--- a\n+++ b\n-old\n+new\n",
+            "category": "WRITE",
+        },
+    )
+    reduce_event(s, "mutation.completed", {"path": "a.py", "summary": "applied"})
+    cell = s.committed_cells[-1]
+    cell.expanded = True
+    text = format_cell(cell)
+    assert "[+]" in text
+    assert "[-]" in text
+    assert "applied" in text
+
+
+def test_proposed_command_label_uses_command_not_title():
+    from xsimon.ui.renderables import format_cell
+
+    s = UIState()
+    reduce_event(
+        s,
+        "command.previewed",
+        {"argv": ["echo", "hi"], "preview": "echo hi", "cwd": "/w"},
+    )
+    text = format_cell(s.active_cell)
+    assert "proposed command" in text
+    assert "command" in text
+    assert "title       " not in text
+
+
+def test_validation_receipt_carries_detail():
+    from xsimon.ui.renderables import format_cell
+
+    s = UIState()
+    reduce_event(
+        s,
+        "validation.completed",
+        {"result": "FAILED", "detail": "3 tests failed"},
+    )
+    cell = s.committed_cells[-1]
+    text = format_cell(cell)
+    assert "validated" in text
+    assert "FAILED" in text
+    assert "3 tests failed" in text
+
+
+# --- COMPLETION emission (successful turn-end) ---
+
+
+def test_successful_tool_backed_task_emits_one_completion():
+    from xsimon.ui.presentation import PresentationKind, read_cell_presentation
+    from xsimon.ui.renderables import format_cell
+
+    s = UIState()
+    append_user_task(s, "list the files")
+    reduce_event(s, "tool.started", {"tool": "list_files", "path": "."})
+    reduce_event(
+        s,
+        "tool.completed",
+        {"tool": "list_files", "paths": ["a.py"], "count": 1, "total": 1, "summary": "1 file"},
+    )
+    reduce_event(s, "agent.terminated", {"reason": "COMPLETED"})
+    completions = [c for c in s.committed_cells if c.kind is CellKind.COMPLETION]
+    assert len(completions) == 1
+    assert completions[0].status is CellStatus.SUCCESS
+    assert read_cell_presentation(completions[0]).kind is PresentationKind.VERIFICATION
+    text = format_cell(completions[0])
+    assert "complete" in text.lower()
+
+
+def test_successful_edit_and_validation_emits_completion():
+    s = UIState()
+    append_user_task(s, "fix typo")
+    reduce_event(
+        s,
+        "mutation.previewed",
+        {"path": "a.py", "preview": "+x\n-y", "category": "WRITE"},
+    )
+    reduce_event(s, "mutation.completed", {"path": "a.py", "summary": "applied", "undo_id": "u1"})
+    reduce_event(s, "validation.completed", {"result": "PASSED"})
+    reduce_event(s, "agent.terminated", {"reason": "COMPLETED"})
+    completions = [c for c in s.committed_cells if c.kind is CellKind.COMPLETION]
+    assert len(completions) == 1
+    meta = completions[0].meta
+    assert meta.get("files_changed") == 1
+    assert "a.py" in (meta.get("changed_paths") or [])
+    assert meta.get("undo_id") == "u1"
+    assert "PASSED" in (meta.get("validation_results") or [])
+
+
+def test_success_without_changed_files_still_completes_for_tools():
+    s = UIState()
+    append_user_task(s, "read a")
+    reduce_event(s, "tool.started", {"tool": "read_file", "path": "a.py"})
+    reduce_event(
+        s,
+        "tool.completed",
+        {
+            "tool": "read_file",
+            "path": "a.py",
+            "content": "x\n",
+            "start_line": 1,
+            "end_line": 1,
+            "total_lines": 1,
+            "summary": "ok",
+        },
+    )
+    reduce_event(s, "agent.terminated", {"reason": "completed"})  # lowercase accepted
+    completions = [c for c in s.committed_cells if c.kind is CellKind.COMPLETION]
+    assert len(completions) == 1
+    assert "files_changed" not in completions[0].meta
+
+
+def test_pure_chat_does_not_emit_completion():
+    s = UIState()
+    append_user_task(s, "hi")
+    append_assistant_fragment(s, "hello")
+    finalize_assistant(s)
+    reduce_event(s, "agent.terminated", {"reason": "COMPLETED"})
+    assert not any(c.kind is CellKind.COMPLETION for c in s.committed_cells)
+
+
+def test_cancelled_task_emits_no_completion():
+    s = UIState()
+    append_user_task(s, "list")
+    reduce_event(s, "tool.started", {"tool": "list_files"})
+    reduce_event(s, "agent.terminated", {"reason": "CANCELLED"})
+    assert not any(c.kind is CellKind.COMPLETION for c in s.committed_cells)
+
+
+def test_failed_task_emits_no_completion():
+    s = UIState()
+    append_user_task(s, "list")
+    reduce_event(s, "tool.started", {"tool": "list_files"})
+    reduce_event(
+        s,
+        "tool.completed",
+        {"tool": "list_files", "paths": ["a"], "count": 1, "total": 1},
+    )
+    reduce_event(s, "agent.terminated", {"reason": "MODEL_ERROR"})
+    assert not any(c.kind is CellKind.COMPLETION for c in s.committed_cells)
+
+
+def test_timeout_emits_no_completion():
+    s = UIState()
+    append_user_task(s, "run")
+    reduce_event(s, "command.started", {"argv": ["sleep", "99"]})
+    reduce_event(s, "command.timed_out", {"argv": ["sleep", "99"]})
+    reduce_event(s, "agent.terminated", {"reason": "TIMED_OUT"})
+    assert not any(c.kind is CellKind.COMPLETION for c in s.committed_cells)
+
+
+def test_awaiting_approval_emits_no_completion():
+    s = UIState()
+    append_user_task(s, "edit")
+    reduce_event(
+        s,
+        "mutation.previewed",
+        {"path": "a.py", "preview": "+x", "category": "WRITE"},
+    )
+    assert s.awaiting_confirmation
+    reduce_event(s, "agent.terminated", {"reason": "PENDING_CONFIRMATION"})
+    assert not any(c.kind is CellKind.COMPLETION for c in s.committed_cells)
+
+
+def test_no_duplicate_completion_on_repeated_finalization():
+    s = UIState()
+    append_user_task(s, "list")
+    reduce_event(s, "tool.started", {"tool": "list_files"})
+    reduce_event(
+        s,
+        "tool.completed",
+        {"tool": "list_files", "paths": ["a"], "count": 1, "total": 1},
+    )
+    reduce_event(s, "agent.terminated", {"reason": "COMPLETED"})
+    reduce_event(s, "agent.terminated", {"reason": "COMPLETED"})
+    completions = [c for c in s.committed_cells if c.kind is CellKind.COMPLETION]
+    assert len(completions) == 1
+
+
+def test_completion_renderer_does_not_mutate_semantic_metadata():
+    from xsimon.ui.renderables import format_cell, format_cell_fragments
+
+    s = UIState()
+    append_user_task(s, "list")
+    reduce_event(s, "tool.started", {"tool": "list_files"})
+    reduce_event(
+        s,
+        "tool.completed",
+        {"tool": "list_files", "paths": ["a"], "count": 1, "total": 1},
+    )
+    reduce_event(s, "agent.terminated", {"reason": "COMPLETED"})
+    cell = [c for c in s.committed_cells if c.kind is CellKind.COMPLETION][0]
+    before = cell.to_plain_dict()
+    format_cell(cell)
+    format_cell_fragments(cell)
+    assert cell.to_plain_dict() == before

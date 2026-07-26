@@ -846,6 +846,59 @@ class Agent:
                     )
                 duration = time.perf_counter() - t0
 
+                emit_common = {
+                    "round": rounds,
+                    "tool": call.name,
+                    "duration": duration,
+                    "truncated": result.truncated,
+                }
+                if call.name == "list_files":
+                    from xsimon.ui.file_list import enrich_list_files_event
+
+                    scope = "."
+                    if isinstance(parsed_args, dict):
+                        scope = str(parsed_args.get("path") or ".")
+                    emit_common.update(
+                        enrich_list_files_event(
+                            result.model_content,
+                            scope=scope,
+                            duration=duration,
+                            truncated=result.truncated,
+                        )
+                    )
+
+                if call.name == "read_file":
+                    from xsimon.ui.file_content import enrich_read_file_event
+
+                    emit_common.update(
+                        enrich_read_file_event(
+                            result.model_content,
+                            duration=duration,
+                            truncated=result.truncated,
+                        )
+                    )
+
+                if call.name == "grep":
+                    from xsimon.ui.grep_results import enrich_grep_event
+
+                    grep_pattern = ""
+                    grep_scope = "."
+                    grep_ci = False
+                    if isinstance(parsed_args, dict):
+                        grep_pattern = str(parsed_args.get("pattern") or "")
+                        grep_scope = str(parsed_args.get("path") or ".")
+                        grep_ci = bool(parsed_args.get("case_insensitive") or False)
+                    emit_common.update(
+                        enrich_grep_event(
+                            result.model_content,
+                            pattern=grep_pattern,
+                            scope=grep_scope,
+                            case_insensitive=grep_ci,
+                            duration=duration,
+                            truncated=result.truncated,
+                        )
+                    )
+
                 if result.status in {
                     ToolStatus.SUCCESS,
                     ToolStatus.TRUNCATED,
@@ -853,23 +906,18 @@ class Agent:
                 }:
                     emit(
                         "tool.completed",
-                        round=rounds,
-                        tool=call.name,
                         status=result.status.value,
                         summary=result.summary,
-                        truncated=result.truncated,
-                        duration=duration,
+                        **emit_common,
                     )
                     failure_counts.pop(sig, None)
                 else:
                     emit(
                         "tool.failed",
-                        round=rounds,
-                        tool=call.name,
                         status=result.status.value,
                         summary=result.summary,
                         error_code=result.error_code,
-                        duration=duration,
+                        **emit_common,
                     )
                     if result.status is ToolStatus.CANCELLED:
                         messages.append(

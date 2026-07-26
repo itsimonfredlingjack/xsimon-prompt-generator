@@ -7,15 +7,10 @@ import re
 import time
 from typing import Any
 
-from xsimon.ui.cells import RENDERER_VERSION, Cell, CellKind, CellStatus
+from xsimon.ui.cells import RENDERER_VERSION, Cell
 from xsimon.ui.state import ItemKind, ScrollItem, UIState
 from xsimon.ui.symbols import get_symbols
-from xsimon.ui.syntax import (
-    finalize_markdown_display,
-    highlight_diff_lines,
-    render_assistant_streaming,
-    sanitize_text,
-)
+from xsimon.ui.syntax import highlight_diff_lines
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\].*?\x07|\x1b[PX^_].*?\x1b\\")
 
@@ -130,18 +125,6 @@ def _frag_lines(parts: list[tuple[str, str]]) -> list[StyleFrag]:
     return out
 
 
-def _diff_detail_parts(detail: str) -> list[tuple[str, str]]:
-    parts: list[tuple[str, str]] = []
-    for dl in detail.splitlines():
-        if dl.startswith("+") and not dl.startswith("+++"):
-            parts.append(("class:diff.added", f"  [+] {dl[1:]}"))
-        elif dl.startswith("-") and not dl.startswith("---"):
-            parts.append(("class:diff.removed", f"  [-] {dl[1:]}"))
-        else:
-            parts.append(("class:diff.context", f"      {dl}"))
-    return parts
-
-
 def format_cell_fragments(
     cell: Cell,
     *,
@@ -157,274 +140,16 @@ def format_cell_fragments(
     Style class names match ``ThemeTokens.to_style_dict`` keys with ``class:``
     prefix. Plain text via :func:`fragments_to_text` matches :func:`format_cell`.
     """
-    _ = color  # theme mono/color decided by Application Style, not here
-    sym = get_symbols(unicode=unicode)
-    compact = density == "compact"
-    sel = " ›" if selected else ""
-    lines: list[tuple[str, str]] = []  # (style, line)
+    from xsimon.ui.cell_renderers import render_cell_fragments
 
-    if cell.kind is CellKind.USER_TASK:
-        ts = _ts(cell, show=show_timestamps)
-        head = "user  task"
-        if ts:
-            head += f" · {ts}"
-        head += sel
-        lines.append(("class:text.muted", head))
-        body = sanitize_text(cell.body or "")
-        for bl in body.splitlines() or [""]:
-            lines.append(("class:text.primary", f"  {bl}"))
-        return _frag_lines(lines)
-
-    if cell.kind is CellKind.ASSISTANT_RESPONSE:
-        body = cell.body or ""
-        if cell.status is CellStatus.ACTIVE:
-            body = render_assistant_streaming(body)
-            if body:
-                lines.append(("class:brand", f"xsimon  streaming{sel}"))
-                for bl in body.splitlines() or [""]:
-                    lines.append(("class:text.primary", bl))
-            else:
-                lines.append(
-                    ("class:accent", f"{sym.active} xsimon  thinking…{sel}")
-                )
-        else:
-            if finalize_syntax:
-                body = finalize_markdown_display(body, color=False)
-            body = sanitize_text(body)
-            if cell.status is CellStatus.CANCELLED:
-                lines.append(("class:status.error", f"{sym.failed} xsimon{sel}"))
-            else:
-                lines.append(("class:brand", f"xsimon{sel}"))
-            if body:
-                for bl in body.splitlines() or [""]:
-                    lines.append(("class:text.primary", bl))
-            if cell.status is CellStatus.CANCELLED:
-                lines.append(("class:status.error", f"{sym.failed} cancelled"))
-        return _frag_lines(lines)
-
-    if cell.kind is CellKind.TOOL_GROUP:
-        title = cell.title or "Working"
-        if cell.status is CellStatus.ACTIVE:
-            head = f"{sym.active} tool timeline · {title}{sel}"
-            head_style = "class:accent"
-        elif cell.status is CellStatus.FAILED:
-            head = f"{sym.failed} tool timeline · {title}{sel}"
-            head_style = "class:status.error"
-        else:
-            head = f"{sym.verified} tool timeline · {title}{sel}"
-            head_style = "class:status.success"
-        lines.append((head_style, head))
-        steps = cell.steps or []
-        for i, step in enumerate(steps):
-            st = step.get("status", "")
-            tool = step.get("tool") or ""
-            label = step.get("label") or tool or ""
-            if st == "failed":
-                st_label = "fail"
-                prefix = sym.failed
-                row_style = "class:status.error"
-            elif st == "success":
-                st_label = "ok"
-                row_style = "class:status.success"
-                if (
-                    i == len(steps) - 1
-                    and cell.status is not CellStatus.ACTIVE
-                    and not compact
-                ):
-                    prefix = sym.rail_end
-                else:
-                    prefix = sym.step
-            elif st in {"running", "active", "pending"} or cell.status is CellStatus.ACTIVE:
-                st_label = "running" if st in {"running", "active"} else (st or "…")
-                prefix = sym.active if st in {"running", "active", ""} else sym.step
-                row_style = "class:accent"
-            else:
-                st_label = st or "·"
-                prefix = sym.step
-                row_style = "class:text.secondary"
-            if tool and tool not in label:
-                row = f"{prefix} {tool:<10} {st_label:<7} {label}"
-            else:
-                row = f"{prefix} {label}"
-                if st_label and st_label not in label:
-                    row = f"{prefix} {st_label:<7} {label}"
-            lines.append((row_style, row))
-            if cell.expanded and step.get("summary"):
-                lines.append(("class:text.muted", f"    {step['summary']}"))
-        if (
-            cell.summary
-            and cell.status is not CellStatus.ACTIVE
-            and cell.steps
-            and not compact
-        ):
-            last_summary = cell.summary
-            if not any(last_summary in str(s.get("label", "")) for s in steps):
-                lines.append(("class:text.secondary", f"{sym.rail_end} {last_summary}"))
-        elif cell.summary and cell.status is not CellStatus.ACTIVE and not cell.steps:
-            lines.append(("class:text.secondary", f"{sym.rail_end} {cell.summary}"))
-        return _frag_lines(lines)
-
-    if cell.kind is CellKind.EDIT_PREVIEW:
-        lines.append(("class:status.warning", f"{sym.decision} proposed edit{sel}"))
-        if cell.title:
-            lines.append(("class:text.secondary", f"  file        {cell.title}"))
-        meta = cell.meta or {}
-        if meta.get("fingerprint"):
-            lines.append(
-                ("class:text.secondary", f"  fingerprint {meta['fingerprint']}")
-            )
-        if meta.get("safety"):
-            lines.append(("class:text.secondary", f"  safety      {meta['safety']}"))
-        detail = cell.details or cell.body or ""
-        if detail:
-            lines.extend(_diff_detail_parts(detail))
-        return _frag_lines(lines)
-    if cell.kind is CellKind.EDIT_RESULT:
-        if cell.status is CellStatus.SUCCESS:
-            mark, st_style = sym.verified, "class:status.success"
-        else:
-            mark, st_style = sym.failed, "class:status.error"
-        lines.append(
-            (
-                st_style,
-                f"{mark} edit result · {cell.title} · {cell.summary or cell.status.value}{sel}",
-            )
-        )
-        if cell.expanded and (cell.details or cell.body):
-            for bl in (cell.details or cell.body or "").splitlines() or [""]:
-                lines.append(("class:text.primary", bl))
-        return _frag_lines(lines)
-
-    if cell.kind is CellKind.COMMAND_PREVIEW:
-        lines.append(
-            ("class:status.warning", f"{sym.decision} proposed command{sel}")
-        )
-        if cell.title:
-            lines.append(("class:text.secondary", f"  title       {cell.title}"))
-        meta = cell.meta or {}
-        if meta.get("argv"):
-            lines.append(("class:text.secondary", f"  argv        {meta['argv']}"))
-        if meta.get("cwd"):
-            lines.append(("class:text.secondary", f"  cwd         {meta['cwd']}"))
-        if meta.get("timeout"):
-            lines.append(
-                ("class:text.secondary", f"  timeout     {meta['timeout']}")
-            )
-        if meta.get("fingerprint"):
-            lines.append(
-                ("class:text.secondary", f"  fingerprint {meta['fingerprint']}")
-            )
-        if cell.details and (cell.expanded or not compact):
-            for bl in cell.details[:4000].splitlines() or [""]:
-                lines.append(("class:text.primary", bl))
-        elif cell.summary:
-            lines.append(("class:text.secondary", f"  {cell.summary}"))
-        return _frag_lines(lines)
-
-    if cell.kind is CellKind.COMMAND_RUN:
-        if cell.status is CellStatus.ACTIVE:
-            lines.append(
-                (
-                    "class:accent",
-                    f"{sym.active} command · running · {cell.title}{sel}",
-                )
-            )
-            if cell.stdout:
-                out = cell.stdout
-                if len(out) > 2000:
-                    out = out[:800] + "\n…\n" + out[-800:]
-                for bl in out.rstrip("\n").splitlines() or [""]:
-                    lines.append(("class:text.primary", bl))
-            if cell.stderr:
-                err = cell.stderr
-                if len(err) > 1000:
-                    err = err[:400] + "\n…\n" + err[-400:]
-                lines.append(("class:status.error", "--- stderr ---"))
-                for bl in err.rstrip("\n").splitlines() or [""]:
-                    lines.append(("class:status.error", bl))
-        else:
-            if cell.status is CellStatus.SUCCESS:
-                mark, st_style = sym.verified, "class:status.success"
-            elif cell.status is CellStatus.DENIED:
-                mark, st_style = sym.decision, "class:status.warning"
-            else:
-                mark, st_style = sym.failed, "class:status.error"
-            lines.append(
-                (
-                    st_style,
-                    f"{mark} command · {cell.summary or cell.status.value} · {cell.title}{sel}",
-                )
-            )
-            if cell.expanded:
-                if cell.stdout:
-                    lines.append(("class:text.muted", "--- stdout ---"))
-                    for bl in cell.stdout[:8000].splitlines() or [""]:
-                        lines.append(("class:text.primary", bl))
-                if cell.stderr:
-                    lines.append(("class:status.error", "--- stderr ---"))
-                    for bl in cell.stderr[:4000].splitlines() or [""]:
-                        lines.append(("class:status.error", bl))
-        return _frag_lines(lines)
-
-    if cell.kind is CellKind.CONFIRMATION:
-        lines.append(("class:status.warning", f"{sym.decision} approval{sel}"))
-        meta = cell.meta or {}
-        if meta.get("fingerprint"):
-            lines.append(
-                ("class:text.secondary", f"  fingerprint {meta['fingerprint']}")
-            )
-        if cell.body or cell.details:
-            for bl in (cell.body or cell.details or "").splitlines() or [""]:
-                lines.append(("class:text.primary", bl))
-        return _frag_lines(lines)
-
-    if cell.kind is CellKind.VALIDATION_RESULT:
-        if cell.status is CellStatus.SUCCESS:
-            mark, st_style = sym.verified, "class:status.success"
-        else:
-            mark, st_style = sym.failed, "class:status.error"
-        lines.append((st_style, f"{mark} validation receipt{sel}"))
-        if cell.summary:
-            lines.append(("class:text.secondary", f"  outcome  {cell.summary}"))
-        if cell.details or cell.body:
-            lines.append(
-                ("class:text.secondary", f"  detail   {cell.details or cell.body}")
-            )
-        return _frag_lines(lines)
-
-    if cell.kind is CellKind.ERROR:
-        lines.append(("class:status.error", f"{sym.failed} failure receipt{sel}"))
-        lines.append(
-            ("class:status.error", f"  {cell.body or cell.summary or 'error'}")
-        )
-        return _frag_lines(lines)
-
-    if cell.kind is CellKind.COMPLETION:
-        lines.append(
-            ("class:status.success", f"{sym.verified} completion receipt{sel}")
-        )
-        if cell.summary:
-            lines.append(("class:text.secondary", f"  {cell.summary}"))
-        if cell.body and cell.body != cell.summary:
-            for bl in cell.body.splitlines() or [""]:
-                lines.append(("class:text.primary", bl))
-        meta = cell.meta or {}
-        if meta.get("undo_id"):
-            lines.append(("class:text.muted", f"  undo id  {meta['undo_id']}"))
-        if meta.get("files_changed") is not None:
-            lines.append(
-                ("class:text.muted", f"  files    {meta['files_changed']}")
-            )
-        return _frag_lines(lines)
-
-    # system notice
-    return _frag_lines(
-        [
-            (
-                "class:text.muted",
-                f"{sym.ready} {cell.body or cell.summary or cell.title}{sel}",
-            )
-        ]
+    return render_cell_fragments(
+        cell,
+        unicode=unicode,
+        density=density,
+        selected=selected,
+        finalize_syntax=finalize_syntax,
+        color=color,
+        show_timestamps=show_timestamps,
     )
 
 

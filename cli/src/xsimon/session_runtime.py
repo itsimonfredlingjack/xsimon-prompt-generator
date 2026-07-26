@@ -19,6 +19,7 @@ from xsimon.session import (
     SessionDocument,
     SessionStore,
     create_session,
+    reconstruct_committed_cells,
     reconstruct_scrollback_items,
 )
 
@@ -240,35 +241,31 @@ class SessionController:
         }
 
     def apply_to_ui(self, presentation: Any) -> None:
-        """Reconstruct scrollback from semantic session state."""
-        from xsimon.ui.state import ItemKind, ScrollItem
-
-        items = reconstruct_scrollback_items(self.doc)
+        """Reconstruct committed cells from semantic session state."""
         state = getattr(presentation, "state", None)
         if state is None:
+            # Legacy plain-UI fallback — flat scrollback items only
+            items = reconstruct_scrollback_items(self.doc)
             for it in items:
                 presentation.show_info(f"{it.get('kind')}: {it.get('body', '')[:200]}")
             return
-        for it in items:
-            kind_map = {
-                "user": ItemKind.USER,
-                "assistant": ItemKind.ASSISTANT,
-                "tool": ItemKind.TOOL,
-                "mutation": ItemKind.MUTATION,
-                "command": ItemKind.COMMAND,
-            }
-            kind = kind_map.get(str(it.get("kind")), ItemKind.INFO)
-            state.append_item(
-                ScrollItem(
-                    kind=kind,
-                    title=str(it.get("title") or ""),
-                    body=str(it.get("body") or ""),
-                    status=str(it.get("status") or ""),
-                )
-            )
+
+        # New path: reconstruct semantic committed cells, which drive rendering
+        # through RENDERER_REGISTRY (FILE_LIST, TOOL_STEP, etc.).  Scrollback
+        # items are derived from cells for backward compatibility.
+        from xsimon.ui.state import _cell_to_scroll
+
+        cells = reconstruct_committed_cells(self.doc)
+        state.committed_cells = cells
+        # Mirror to scrollback for compatibility with plain formatters
+        state.scrollback = [_cell_to_scroll(c) for c in cells]
+        if cells:
+            state.selected_cell_id = cells[-1].cell_id
+
         presentation.show_info(
             f"Resumed session {self.doc.session_id} "
-            f"({len(self.doc.full_transcript)} transcript messages)"
+            f"({len(self.doc.full_transcript)} transcript messages, "
+            f"{len(cells)} cells)"
         )
         if self.doc.pending_action:
             summary = (

@@ -831,7 +831,9 @@ def _run_mechanical_case(case_id: str, *, mode: str) -> CaseResult:
 
         if case_id == "terminal.mascot_idle":
             fr = get_frame(MascotVariant.UNICODE, MascotState.IDLE)
-            if fr.lines[0].rstrip() != "╱" or "▰ ▱ ▰" not in fr.lines[3]:
+            # Sensor lamps in the artwork use double spacing (▰ → ▱ → ▰)
+            # so the fixture checks for the intentional spacing.
+            if fr.lines[0].rstrip() != "╱" or "▰  ▱  ▰" not in fr.lines[3]:
                 return CaseResult.fail(
                     suite="terminal",
                     case_id=case_id,

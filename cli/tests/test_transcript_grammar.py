@@ -12,8 +12,11 @@ from xsimon.ui.syntax import incomplete_fence_open, render_assistant_streaming
 def test_user_task_label():
     cell = make_cell(CellKind.USER_TASK, body="Find auth")
     text = format_cell(cell, unicode=True)
-    assert "user  task" in text
+    assert "you" in text
     assert "Find auth" in text
+    # Soft weight: no box rails on user turns
+    assert "╭" not in text
+    assert "╰" not in text
 
 
 def test_tool_timeline_label():
@@ -23,8 +26,10 @@ def test_tool_timeline_label():
         {"tool": "read_file", "label": "read_file a.py", "status": "running"},
     ]
     text = format_cell(cell, unicode=True)
-    assert "tool timeline" in text
+    assert "2 tools · Inspecting" in text
+    assert "tool timeline" not in text
     assert "grep" in text
+    assert "running" in text
 
 
 def test_proposed_edit_and_command_labels():
@@ -50,19 +55,19 @@ def test_validation_and_completion_receipts():
         status=CellStatus.FAILED,
     )
     vt = format_cell(v)
-    assert "validation receipt" in vt
+    assert "validated" in vt
 
     c = make_cell(CellKind.COMPLETION, summary="done", body="two files changed")
     c.meta = {"undo_id": "u_1", "files_changed": 2}
     ct = format_cell(c)
-    assert "completion receipt" in ct
+    assert "complete" in ct
     assert "undo id" in ct
 
 
 def test_failure_receipt():
     e = make_cell(CellKind.ERROR, body="server offline")
     text = format_cell(e)
-    assert "failure receipt" in text
+    assert "failed" in text
     assert "server offline" in text
 
 
@@ -81,9 +86,9 @@ def test_width_snapshots_stable_labels():
             assert text.strip()
             # critical labels never color/width-only
             if cell.kind is CellKind.USER_TASK:
-                assert "user  task" in text
+                assert "you" in text
             if cell.kind is CellKind.COMPLETION:
-                assert "completion receipt" in text
+                assert "complete" in text
 
 
 def test_operator_status_line():
@@ -98,10 +103,12 @@ def test_operator_status_line():
         session_state="responding",
         width=120,
     )
-    assert "LOCAL" in line
-    assert "main" in line
-    assert "approval ask" in line
-    assert "acme-api" in line
+    assert "ctx 88%" in line
+    assert "responding" in line
+    # Identity fields belong on the working header, not this detail line.
+    assert "LOCAL" not in line
+    assert "approval" not in line
+    assert "main" not in line
 
 
 def test_working_header_includes_operator_truth():
@@ -115,10 +122,14 @@ def test_working_header_includes_operator_truth():
         context_label="ctx 90%",
         approval="ask",
         session_state="idle",
+        profile="coding",
     )
     assert "xsimon" in text
     assert "LOCAL" in text
-    assert "ctx" in text or "feat/x" in text
+    assert "gemma" in text
+    assert "approval ask" in text
+    assert "coding" in text
+    assert "ctx 90%" in text
 
 
 def test_streaming_hides_incomplete_fence():

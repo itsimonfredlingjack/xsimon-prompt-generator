@@ -12,7 +12,10 @@ import secrets
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from xsimon.ui.cells import Cell
 
 from xsimon import __version__
 from xsimon.errors import XsimonError
@@ -894,3 +897,434 @@ def reconstruct_scrollback_items(doc: SessionDocument) -> list[dict[str, Any]]:
             }
         )
     return items
+
+
+def reconstruct_committed_cells(doc: SessionDocument) -> list[Cell]:
+    """Rebuild committed :class:`Cell` objects from session transcript + receipts.
+
+    Produces the same cell sequence the live ``UIState`` reducer would have
+    created during the original session, enabling proper rendering through
+    the ``RENDERER_REGISTRY`` dispatch (``FILE_LIST``, ``TOOL_STEP``, etc.).
+
+    Receipt-based cells (mutations, commands) are appended after all
+    transcript-derived cells.  Legacy sessions without presentation metadata
+    are inferred safely via ``stamp_cell_presentation``.
+    """
+    from xsimon.ui.cells import CellKind, CellStatus, make_cell  # noqa: PLC0415
+    from xsimon.ui.presentation import stamp_cell_presentation  # noqa: PLC0415
+
+    cells: list[Cell] = []
+    transcript = list(doc.full_transcript)
+    idx = 0
+
+    while idx < len(transcript):
+        msg = transcript[idx]
+        role = str(msg.get("role") or "")
+
+        if role == "user":
+            content = str(msg.get("content") or "")
+            if content.startswith("Tool result"):
+                idx += 1
+                continue
+            cell = make_cell(CellKind.USER_TASK, title="You", body=content)
+            cell.finalize(status=CellStatus.SUCCESS)
+            stamp_cell_presentation(cell)
+            cells.append(cell)
+            idx += 1
+
+        elif role == "assistant":
+            content = str(msg.get("content") or "")
+            tool_calls = msg.get("tool_calls") or []
+
+            if not tool_calls:
+                if content.strip():
+                    ast_cell = make_cell(CellKind.ASSISTANT_RESPONSE, body=content)
+                    ast_cell.finalize(status=CellStatus.SUCCESS)
+                    stamp_cell_presentation(ast_cell)
+                    cells.append(ast_cell)
+                idx += 1
+                continue
+
+            # --- Assistant with tool_calls → tool group -----------------------
+            if content.strip():
+                ast_cell = make_cell(CellKind.ASSISTANT_RESPONSE, body=content)
+                ast_cell.finalize(status=CellStatus.SUCCESS)
+                stamp_cell_presentation(ast_cell)
+                cells.append(ast_cell)
+
+            # Build tool-call lookup
+            tc_map: dict[str, str] = {}
+            tc_args: dict[str, str] = {}
+            for tc in (tool_calls if isinstance(tool_calls, list) else []):
+                if not isinstance(tc, dict):
+                    continue
+                tid = str(tc.get("id") or "")
+                fn_obj = tc.get("function")
+                if isinstance(fn_obj, dict):
+                    name = str(fn_obj.get("name") or tc.get("name") or "tool")
+                    try:
+                        raw_args = json.loads(str(fn_obj.get("arguments") or "{}"))
+                        if isinstance(raw_args, dict):
+                            tc_args[tid] = str(raw_args.get("path") or ".")
+                    except (json.JSONDecodeError, TypeError):
+                        pass
+                else:
+                    name = str(tc.get("name") or "tool")
+                tc_map[tid] = name
+
+            idx += 1
+
+            # Collect consecutive tool results as one group
+            tool_cell = make_cell(
+                CellKind.TOOL_GROUP,
+                title="Working",
+                status=CellStatus.ACTIVE,
+                expandable=True,
+            )
+
+            while idx < len(transcript) and transcript[idx].get("role") == "tool":
+                tool_msg = transcript[idx]
+                tc_id = str(tool_msg.get("tool_call_id") or "")
+                fn_name = tc_map.get(tc_id, "tool")
+                raw = str(tool_msg.get("content") or "{}")
+
+                try:
+                    payload = json.loads(raw)
+                except (json.JSONDecodeError, TypeError):
+                    payload = {}
+
+                ok = payload.get("ok") is not False
+                step_status = "success" if ok else "failed"
+                step_summary = str(
+                    payload.get("summary")
+                    or payload.get("error")
+                    or payload.get("error_code")
+                    or "completed"
+                )
+
+                step: dict[str, Any] = {
+                    "tool": fn_name,
+                    "label": fn_name,
+                    "status": step_status,
+                    "summary": step_summary,
+                }
+
+                if fn_name == "list_files":
+                    from xsimon.ui.file_list import (  # noqa: PLC0415
+                        format_count_label,
+                        observation_from_tool_content,
+                    )
+
+                    scope = tc_args.get(tc_id, ".")
+                    obs = observation_from_tool_content(raw, scope=scope)
+                    if obs is not None:
+                        step["file_list"] = obs.to_meta()
+                        step["label"] = f"list_files · {format_count_label(obs)}"
+                        step["summary"] = format_count_label(obs)
+                    else:
+                        step["label"] = "list_files"
+                        step["summary"] = "data unavailable"
+
+                if fn_name == "read_file":
+                    from xsimon.ui.file_content import (  # noqa: PLC0415
+                        format_file_label,
+                        observation_from_tool_content,
+                    )
+
+                    rpath = tc_args.get(tc_id, "")
+                    obs = observation_from_tool_content(raw, path=rpath)
+                    if obs is not None:
+                        step["file_content"] = obs.to_meta()
+                        step["label"] = f"read_file · {format_file_label(obs)}"
+                        step["summary"] = format_file_label(obs)
+                    else:
+                        step["label"] = "read_file"
+                        step["summary"] = "data unavailable"
+
+                if fn_name == "grep":
+                    from xsimon.ui.grep_results import (  # noqa: PLC0415
+                        format_count_label,
+                        observation_from_tool_content,
+                    )
+
+                    gscope = tc_args.get(tc_id, ".")
+                    obs = observation_from_tool_content(raw, scope=gscope)
+                    if obs is not None:
+                        step["grep"] = obs.to_meta()
+                        step["label"] = f"grep · {format_count_label(obs)}"
+                        step["summary"] = format_count_label(obs)
+                    else:
+                        step["label"] = "grep"
+                        step["summary"] = "data unavailable"
+
+                tool_cell.steps.append(step)
+                idx += 1
+
+            # No tool results for declared tool_calls: do not invent a green
+            # empty timeline. Represent incomplete calls as cancelled steps,
+            # or skip when there are no call names to surface.
+            if not tool_cell.steps:
+                if not tc_map:
+                    continue
+                for tid, name in tc_map.items():
+                    tool_cell.steps.append(
+                        {
+                            "tool": name,
+                            "label": name,
+                            "status": "cancelled",
+                            "summary": "no result",
+                        }
+                    )
+                tool_cell.summary = "cancelled · no result"
+                tool_cell.finalize(status=CellStatus.CANCELLED)
+                last_tool = next(iter(tc_map.values()), "tool")
+                _set_tool_group_title(tool_cell, last_tool)
+                stamp_cell_presentation(tool_cell)
+                cells.append(tool_cell)
+                continue
+
+            # Finalize the tool group
+            has_failed = any(s.get("status") == "failed" for s in tool_cell.steps)
+            final_status = CellStatus.FAILED if has_failed else CellStatus.SUCCESS
+            tool_cell.finalize(status=final_status)
+
+            # Apply FILE_LIST semantics only for solo list_files groups
+            if (
+                len(tool_cell.steps) == 1
+                and tool_cell.steps[0].get("tool") == "list_files"
+                and tool_cell.steps[0].get("file_list")
+            ):
+                from xsimon.ui.file_list import (  # noqa: PLC0415
+                    FileListObservation,
+                    apply_list_files_to_cell,
+                )
+
+                fl_meta = tool_cell.steps[0]["file_list"]
+                obs = FileListObservation.from_meta(fl_meta)
+                if obs is not None:
+                    apply_list_files_to_cell(tool_cell, obs)
+
+            # Apply FILE_CONTENT semantics only for solo read_file groups
+            if (
+                len(tool_cell.steps) == 1
+                and tool_cell.steps[0].get("tool") == "read_file"
+                and tool_cell.steps[0].get("file_content")
+            ):
+                from xsimon.ui.file_content import (  # noqa: PLC0415
+                    FileReadObservation,
+                    apply_read_file_to_cell,
+                )
+
+                fc_meta = tool_cell.steps[0]["file_content"]
+                obs = FileReadObservation.from_meta(fc_meta)
+                if obs is not None:
+                    apply_read_file_to_cell(tool_cell, obs)
+
+            # Apply SEARCH_RESULTS semantics only for solo grep groups
+            if (
+                len(tool_cell.steps) == 1
+                and tool_cell.steps[0].get("tool") == "grep"
+                and tool_cell.steps[0].get("grep")
+            ):
+                from xsimon.ui.grep_results import (  # noqa: PLC0415
+                    GrepObservation,
+                    apply_grep_to_cell,
+                )
+
+                gr_meta = tool_cell.steps[0]["grep"]
+                obs = GrepObservation.from_meta(gr_meta)
+                if obs is not None:
+                    apply_grep_to_cell(tool_cell, obs)
+
+            # Set group title
+            last_tool = tool_cell.steps[-1].get("tool", "tool") if tool_cell.steps else "tool"
+            _set_tool_group_title(tool_cell, last_tool)
+
+            stamp_cell_presentation(tool_cell)
+            cells.append(tool_cell)
+
+        elif role == "tool":
+            # Orphan tool result – skip (history repair handles these)
+            idx += 1
+
+        else:
+            # system, other
+            idx += 1
+
+    # --- Receipt-based cells ------------------------------------------------
+    for r in doc.mutation_receipts:
+        path = str(r.get("path") or "")
+        st = str(r.get("status") or "applied")
+        if st == "undone":
+            cst = CellStatus.STALE
+            outcome = "stale"
+        elif st in {"applied", "success", "ok"}:
+            cst = CellStatus.SUCCESS
+            outcome = "applied"
+        elif st in {"denied", "blocked"}:
+            cst = CellStatus.DENIED
+            outcome = "denied" if st == "denied" else "blocked"
+        elif st in {"cancelled", "canceled"}:
+            cst = CellStatus.CANCELLED
+            outcome = "cancelled"
+        else:
+            cst = CellStatus.FAILED
+            outcome = st if st not in {"failed", "error"} else "failed"
+        cell = make_cell(
+            CellKind.EDIT_RESULT,
+            title=f"Mutation · {path}",
+            summary=outcome,
+            status=cst,
+            meta=dict(r),
+        )
+        if r.get("preview") or r.get("diff"):
+            cell.details = str(r.get("preview") or r.get("diff") or "")
+            cell.expandable = True
+        cell.finalize(status=cst)
+        stamp_cell_presentation(cell)
+        cells.append(cell)
+
+    for r in doc.command_receipts:
+        argv = r.get("argv") or []
+        cmd = " ".join(str(x) for x in argv) if isinstance(argv, list) else str(argv)
+        st = str(r.get("status") or "completed")
+        cst = (
+            CellStatus.SUCCESS
+            if st in {"completed", "success", "ok"}
+            else CellStatus.CANCELLED
+            if st == "cancelled"
+            else CellStatus.DENIED
+            if st in {"denied", "blocked"}
+            else CellStatus.FAILED
+        )
+        exit_code = r.get("exit_code")
+        if cst is CellStatus.SUCCESS and exit_code is not None:
+            summary = f"completed · exit {exit_code}"
+        elif st in {"timed_out", "timeout"} or "timed" in st:
+            summary = "timed out"
+            cst = CellStatus.FAILED
+        elif cst is CellStatus.FAILED and exit_code is not None:
+            summary = f"failed · exit {exit_code}"
+        elif cst is CellStatus.DENIED:
+            summary = "blocked" if st == "blocked" else "denied"
+        elif cst is CellStatus.CANCELLED:
+            summary = "cancelled"
+        else:
+            summary = st if st not in {"failed", "error"} else "failed"
+        cell = make_cell(
+            CellKind.COMMAND_RUN,
+            title=cmd or "command",
+            summary=summary,
+            status=cst,
+            meta=dict(r),
+        )
+        if exit_code is not None:
+            cell.meta["exit_code"] = exit_code
+        # Capture stdout/stderr when receipts include them
+        if r.get("stdout"):
+            cell.stdout = str(r.get("stdout") or "")
+        if r.get("stderr"):
+            cell.stderr = str(r.get("stderr") or "")
+        has_output = bool(cell.stdout.strip() or cell.stderr.strip())
+        cell.expandable = has_output or bool(r.get("expandable"))
+        cell.finalize(status=cst)
+        stamp_cell_presentation(cell)
+        cells.append(cell)
+
+    for r in doc.validation_receipts:
+        result = str(r.get("result") or "UNKNOWN")
+        cst = CellStatus.SUCCESS if result == "PASSED" else CellStatus.FAILED
+        cell = make_cell(
+            CellKind.VALIDATION_RESULT,
+            title="Validation",
+            summary=result,
+            status=cst,
+            meta=dict(r),
+        )
+        if r.get("detail"):
+            cell.details = str(r.get("detail") or "")
+        cell.finalize(status=cst)
+        stamp_cell_presentation(cell)
+        cells.append(cell)
+
+    # COMPLETION receipt — same predicate grammar as live turn-end
+    _maybe_append_completion_from_session(doc, cells)
+
+    return cells
+
+
+def _session_last_termination_reason(doc: SessionDocument) -> str | None:
+    """Last agent.terminated reason from semantic events, if present."""
+    last: str | None = None
+    for ev in doc.semantic_events or []:
+        if not isinstance(ev, dict):
+            continue
+        et = str(ev.get("event_type") or ev.get("kind") or "")
+        if et != "agent.terminated":
+            continue
+        payload = ev.get("safe_payload") or ev.get("data") or {}
+        if isinstance(payload, dict):
+            last = str(payload.get("reason") or "")
+    return last
+
+
+def _maybe_append_completion_from_session(
+    doc: SessionDocument, cells: list[Cell]
+) -> None:
+    """Append one COMPLETION cell when session evidence shows successful work-backed turn.
+
+    Requires an authoritative ``agent.terminated`` reason of COMPLETED in
+    ``semantic_events`` — never invents success from transcript alone.
+    """
+    from xsimon.ui.cells import CellKind as _CK  # noqa: PLC0415
+    from xsimon.ui.presentation import stamp_cell_presentation as _stamp  # noqa: PLC0415
+    from xsimon.ui.state import (  # noqa: PLC0415
+        UIState,
+        cells_since_last_user_task,
+        make_completion_cell_from_turn,
+        should_emit_completion_cell,
+    )
+
+    if any(c.kind is _CK.COMPLETION for c in cells):
+        return
+    if doc.pending_action:
+        return
+
+    reason = _session_last_termination_reason(doc)
+    if not reason:
+        return
+
+    # Transient UIState mirror so the live predicate applies unchanged.
+    shadow = UIState()
+    shadow.committed_cells = list(cells)
+    shadow.awaiting_confirmation = False
+    if not should_emit_completion_cell(
+        shadow, reason=reason, was_awaiting_approval=False
+    ):
+        return
+    turn = cells_since_last_user_task(shadow)
+    cell = make_completion_cell_from_turn(turn)
+    _stamp(cell)
+    cells.append(cell)
+
+
+def _set_tool_group_title(cell: Cell, current_name: str) -> None:
+    """Match the title heuristic from ``state.py:_human_tool_group_title``."""
+    verb_map = {
+        "read_file": "read", "list_files": "list",
+        "edit_file": "edit", "write_file": "write",
+        "shell": "shell", "grep": "grep",
+    }
+    n_steps = len(cell.steps or [])
+    if n_steps >= 2:
+        cell.title = "Inspecting workspace"
+        return
+    verb = verb_map.get(current_name, current_name)
+    if verb in {"read", "list", "grep"}:
+        cell.title = "Inspecting workspace"
+    elif verb in {"edit", "write"}:
+        cell.title = "Preparing change"
+    elif verb == "shell":
+        cell.title = "Running command"
+    else:
+        cell.title = "Working"

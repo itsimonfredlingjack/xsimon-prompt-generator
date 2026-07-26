@@ -67,6 +67,7 @@ from xsimon.ui.title import TerminalTitle
 try:
     from prompt_toolkit import Application
     from prompt_toolkit.buffer import Buffer
+    from prompt_toolkit.filters import Condition
     from prompt_toolkit.key_binding import KeyBindings
     from prompt_toolkit.layout import (
         FormattedTextControl,
@@ -78,6 +79,7 @@ try:
     )
     from prompt_toolkit.layout.controls import BufferControl
     from prompt_toolkit.layout.dimension import Dimension
+    from prompt_toolkit.layout.processors import AfterInput, ConditionalProcessor
     from prompt_toolkit.styles import Style
 
     HAS_PROMPT_TOOLKIT = True
@@ -794,17 +796,12 @@ class InteractivePresentation:
 
     def _workspace_bar_text(self) -> Any:
         with self._lock:
-            meta = self.state.status_meta or {}
-            approval = str(meta.get("approval") or "")
-            ctx = str(meta.get("ctx") or self._context_label or "")
             kwargs = {
                 "workspace": self.state.workspace_label or None,
                 "branch": self._branch_label,
-                "context_label": ctx,
                 "mode": self.state.mode,
                 "width": self._terminal_width,
                 "unicode": self.unicode,
-                "approval": approval,
             }
             if self.color:
                 return format_workspace_bar_fragments(**kwargs)
@@ -824,33 +821,26 @@ class InteractivePresentation:
                 home=is_home_state(self.state),
             )
 
-    def _composer_prompt_fragments(self) -> Any:
-        """Prompt glyph, optionally with same-row muted placeholder when empty.
+    def _composer_prompt_glyph(self) -> str:
+        with self._lock:
+            if self.state.awaiting_confirmation:
+                return "confirm> "
+            if self.state.busy:
+                return "(busy) › "
+            return "› " if self.unicode else "> "
 
-        Placeholder lives in the prompt control so typing never adds/removes a
-        layout row (no vertical jump).
-        """
+    def _composer_placeholder_text(self) -> str:
         from xsimon.ui.shell import format_composer_placeholder
 
         with self._lock:
-            if self.state.awaiting_confirmation:
-                base = "confirm> "
-            elif self.state.busy:
-                base = "(busy) › "
-            else:
-                base = "› "
             home = is_home_state(self.state)
             awaiting = self.state.awaiting_confirmation
             busy = self.state.busy
-        if self._input_buffer.text:
-            return [("class:composer", base)]
-        ph = format_composer_placeholder(home=home, awaiting=awaiting, busy=busy)
-        if not ph:
-            return [("class:composer", base)]
-        return [
-            ("class:composer", base),
-            ("class:text.muted", ph),
-        ]
+        return format_composer_placeholder(home=home, awaiting=awaiting, busy=busy)
+
+    def _composer_prompt_fragments(self) -> Any:
+        """Prompt glyph only — placeholder is a buffer overlay (AfterInput)."""
+        return [("class:composer", self._composer_prompt_glyph())]
 
     def _build_layout(self) -> Layout:
         history_control = FormattedTextControl(
@@ -864,17 +854,21 @@ class InteractivePresentation:
             always_hide_cursor=True,
         )
 
-        # Dynamic prompt width: narrow when typing, wider when showing placeholder
+        # Fixed prompt width — placeholder overlays the input via AfterInput.
         def prompt_width() -> int:
-            if self._input_buffer.text:
-                with self._lock:
-                    if self.state.awaiting_confirmation:
-                        return 10
-                    if self.state.busy:
-                        return 10
-                return 4
-            # Placeholder shares the prompt window — allow room for hint text
-            return min(72, max(36, self._terminal_width // 2))
+            return len(self._composer_prompt_glyph())
+
+        @Condition
+        def show_composer_placeholder() -> bool:
+            return not self._input_buffer.text
+
+        placeholder_processor = ConditionalProcessor(
+            AfterInput(
+                lambda: self._composer_placeholder_text(),
+                style="class:text.muted",
+            ),
+            filter=show_composer_placeholder,
+        )
 
         prompt_window = Window(
             content=FormattedTextControl(self._composer_prompt_fragments),
@@ -883,7 +877,10 @@ class InteractivePresentation:
             style="class:composer",
         )
         input_window = Window(
-            content=BufferControl(buffer=self._input_buffer),
+            content=BufferControl(
+                buffer=self._input_buffer,
+                input_processors=[placeholder_processor],
+            ),
             height=Dimension(min=1, max=6),
             wrap_lines=True,
         )
