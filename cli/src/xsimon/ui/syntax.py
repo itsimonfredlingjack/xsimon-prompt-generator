@@ -126,7 +126,11 @@ def highlight_diff_lines(diff: str) -> list[tuple[str, str]]:
 
 
 def finalize_markdown_display(text: str, *, color: bool = True) -> str:
-    """Cheap finalized assistant body: highlight closed fences only."""
+    """Cheap finalized assistant body: highlight closed fences only.
+
+    String/ANSI path for plain mode and diagnostics. Interactive rendering uses
+    :func:`finalize_markdown_fragments` so token styles are not flattened.
+    """
     text = sanitize_text(text)
     if not color or not has_pygments():
         return text
@@ -140,6 +144,39 @@ def finalize_markdown_display(text: str, *, color: bool = True) -> str:
         return _FENCE_RE.sub(_repl, text)
     except Exception:
         return text
+
+
+def finalize_markdown_fragments(text: str) -> list[tuple[str, str]]:
+    """Finalize assistant markdown as prompt_toolkit style fragments.
+
+    Closed fences are lexed via :func:`highlight_code_fragments` so
+    ``class:code.keyword`` / ``code.string`` / ``code.comment`` survive into
+    FormattedTextControl. Prose and fence markers are unstyled (``""``) for the
+    caller to paint as ``class:text.primary``. Never used while streaming.
+    """
+    text = sanitize_text(text)
+    if not text:
+        return []
+    if not has_pygments():
+        return [("", text)]
+
+    try:
+        fragments: list[tuple[str, str]] = []
+        pos = 0
+        for m in _FENCE_RE.finditer(text):
+            if m.start() > pos:
+                fragments.append(("", text[pos : m.start()]))
+            lang = m.group(1) or ""
+            body = m.group(2)
+            fragments.append(("", f"```{lang}\n"))
+            fragments.extend(highlight_code_fragments(body, lang))
+            fragments.append(("", "```"))
+            pos = m.end()
+        if pos < len(text):
+            fragments.append(("", text[pos:]))
+        return fragments or [("", text)]
+    except Exception:
+        return [("", text)]
 
 
 def incomplete_fence_open(text: str) -> bool:

@@ -19,7 +19,8 @@ from xsimon.ui.presentation import (
 from xsimon.ui.renderables import StyleFrag
 from xsimon.ui.symbols import get_symbols
 from xsimon.ui.syntax import (
-    finalize_markdown_display,
+    finalize_markdown_fragments,
+    highlight_code_fragments,
     render_assistant_streaming,
     sanitize_text,
 )
@@ -84,49 +85,124 @@ def render_user_task(cell: Cell, pres: CellPresentation, ctx: RenderContext) -> 
     return _frag_lines(lines)
 
 
+def _paint_prose_primary(frags: list[StyleFrag]) -> list[StyleFrag]:
+    """Unstyled runs become text.primary; token styles pass through."""
+    out: list[StyleFrag] = []
+    for style, text in frags:
+        if not text:
+            continue
+        if style:
+            out.append((style, text))
+        else:
+            out.append(("class:text.primary", text))
+    return out
+
+
+def _indent_fragments(frags: list[StyleFrag], indent: str = "  ") -> list[StyleFrag]:
+    """Prefix each visual line with *indent* without flattening styles."""
+    if not frags:
+        return frags
+    out: list[StyleFrag] = []
+    at_line_start = True
+    for style, text in frags:
+        if not text:
+            continue
+        start = 0
+        while start <= len(text):
+            if start == len(text):
+                break
+            if at_line_start:
+                out.append(("", indent))
+                at_line_start = False
+            nl = text.find("\n", start)
+            if nl < 0:
+                out.append((style, text[start:]))
+                break
+            if nl > start:
+                out.append((style, text[start:nl]))
+            out.append(("", "\n"))
+            at_line_start = True
+            start = nl + 1
+    return out
+
+
+def _rstrip_trailing_newline(frags: list[StyleFrag]) -> list[StyleFrag]:
+    """Match historical splitlines() join (no terminal trailing newline)."""
+    if not frags:
+        return frags
+    out = list(frags)
+    style, text = out[-1]
+    if text.endswith("\n"):
+        text = text[:-1]
+        if text:
+            out[-1] = (style, text)
+        else:
+            out.pop()
+    return out
+
+
 def render_assistant_text(
     cell: Cell, pres: CellPresentation, ctx: RenderContext
 ) -> list[StyleFrag]:
     sym = get_symbols(unicode=ctx.unicode)
     body = cell.body or ""
-    lines: list[tuple[str, str]] = []
     if cell.status is CellStatus.ACTIVE:
         body = render_assistant_streaming(body)
         if body:
-            lines.append(("class:brand", f"xsimon  streaming{_sel(ctx)}"))
+            lines: list[tuple[str, str]] = [
+                ("class:brand", f"xsimon  streaming{_sel(ctx)}")
+            ]
             for bl in body.splitlines() or [""]:
                 lines.append(("class:text.primary", bl))
-        else:
-            lines.append(("class:accent", f"{sym.active} xsimon  thinking…{_sel(ctx)}"))
+            return _frag_lines(lines)
+        return _frag_lines(
+            [("class:accent", f"{sym.active} xsimon  thinking…{_sel(ctx)}")]
+        )
+
+    if cell.status is CellStatus.CANCELLED:
+        head = ("class:status.error", f"{sym.failed} xsimon{_sel(ctx)}")
     else:
-        if ctx.finalize_syntax:
-            body = finalize_markdown_display(body, color=False)
-        body = sanitize_text(body)
-        if cell.status is CellStatus.CANCELLED:
-            lines.append(("class:status.error", f"{sym.failed} xsimon{_sel(ctx)}"))
-        else:
-            lines.append(("class:brand", f"xsimon{_sel(ctx)}"))
-        if body:
-            for bl in body.splitlines() or [""]:
-                lines.append(("class:text.primary", bl))
-        if cell.status is CellStatus.CANCELLED:
-            lines.append(("class:status.error", f"{sym.failed} cancelled"))
-    return _frag_lines(lines)
+        head = ("class:brand", f"xsimon{_sel(ctx)}")
+
+    out: list[StyleFrag] = [head]
+    if ctx.finalize_syntax:
+        # Keep token styles: do not finalize to a string then re-paint primary.
+        body_frags = finalize_markdown_fragments(body)
+    else:
+        body_frags = [("", sanitize_text(body))] if body else []
+    body_frags = _paint_prose_primary(_rstrip_trailing_newline(body_frags))
+    if body_frags:
+        out.append(("", "\n"))
+        out.extend(body_frags)
+    if cell.status is CellStatus.CANCELLED:
+        out.append(("", "\n"))
+        out.append(("class:status.error", f"{sym.failed} cancelled"))
+    return out or [("", "")]
 
 
 def render_code(cell: Cell, pres: CellPresentation, ctx: RenderContext) -> list[StyleFrag]:
     sym = get_symbols(unicode=ctx.unicode)
     lang = pres.language or "code"
     path_bit = f" · {pres.path}" if pres.path else ""
-    lines: list[tuple[str, str]] = [
+    out: list[StyleFrag] = [
         ("class:accent", f"{sym.step} code · {lang}{path_bit}{_sel(ctx)}"),
     ]
     body = sanitize_text(cell.body or "")
+    if not body:
+        return out
     if ctx.finalize_syntax and cell.status is not CellStatus.ACTIVE:
-        body = finalize_markdown_display(body, color=False)
-    for bl in body.splitlines() or [""]:
-        lines.append(("class:text.primary", f"  {bl}"))
-    return _frag_lines(lines)
+        if "```" in body:
+            body_frags = finalize_markdown_fragments(body)
+        else:
+            body_frags = highlight_code_fragments(body, pres.language or "")
+    else:
+        body_frags = [("", body)]
+    body_frags = _indent_fragments(
+        _paint_prose_primary(_rstrip_trailing_newline(body_frags))
+    )
+    out.append(("", "\n"))
+    out.extend(body_frags)
+    return out
 
 
 def _step_detail(tool: str, label: str) -> str:
