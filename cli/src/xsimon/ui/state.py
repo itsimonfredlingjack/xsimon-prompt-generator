@@ -372,7 +372,9 @@ def _is_solo_list_files_group(cell: Cell, *, include_active: bool = False) -> bo
     return str(steps[0].get("status") or "") in {"success", "failed"}
 
 
-def _apply_list_files_semantics(cell: Cell, data: dict[str, Any]) -> None:
+def _apply_list_files_semantics(
+    cell: Cell, data: dict[str, Any], step: dict[str, Any] | None = None
+) -> None:
     """Enrich the current list_files step, and — only when this cell is a
     solo list_files operation — the whole cell (title/status/summary/meta).
 
@@ -389,8 +391,12 @@ def _apply_list_files_semantics(cell: Cell, data: dict[str, Any]) -> None:
     )
 
     obs = observation_from_event_data(data)
-    if cell.steps:
-        step = cell.steps[-1]
+    # Enrich the step the outcome was claimed for. Re-deriving `steps[-1]` here
+    # meant that when a second tool started before this one reported back, the
+    # tool-name guard below simply failed and the correct step kept its bare
+    # label -- the quiet half of the bug `_claim_step` fixes loudly.
+    step = step if step is not None else (cell.steps[-1] if cell.steps else None)
+    if step is not None:
         if str(step.get("tool") or "") == "list_files":
             step["label"] = f"list_files · {format_count_label(obs)}"
             step["summary"] = format_count_label(obs)
@@ -442,7 +448,9 @@ def _is_solo_read_file_group(cell: Cell, *, include_active: bool = False) -> boo
     return str(steps[0].get("status") or "") in {"success", "failed"}
 
 
-def _apply_read_file_semantics(cell: Cell, data: dict[str, Any]) -> None:
+def _apply_read_file_semantics(
+    cell: Cell, data: dict[str, Any], step: dict[str, Any] | None = None
+) -> None:
     from xsimon.ui.file_content import (
         apply_read_file_to_cell,
         format_file_label,
@@ -450,8 +458,12 @@ def _apply_read_file_semantics(cell: Cell, data: dict[str, Any]) -> None:
     )
 
     obs = observation_from_event_data(data)
-    if cell.steps:
-        step = cell.steps[-1]
+    # Enrich the step the outcome was claimed for. Re-deriving `steps[-1]` here
+    # meant that when a second tool started before this one reported back, the
+    # tool-name guard below simply failed and the correct step kept its bare
+    # label -- the quiet half of the bug `_claim_step` fixes loudly.
+    step = step if step is not None else (cell.steps[-1] if cell.steps else None)
+    if step is not None:
         if str(step.get("tool") or "") == "read_file":
             step["label"] = f"read_file · {format_file_label(obs)}"
             step["summary"] = format_file_label(obs)
@@ -476,7 +488,9 @@ def _is_solo_grep_group(cell: Cell, *, include_active: bool = False) -> bool:
     return str(steps[0].get("status") or "") in {"success", "failed"}
 
 
-def _apply_grep_semantics(cell: Cell, data: dict[str, Any]) -> None:
+def _apply_grep_semantics(
+    cell: Cell, data: dict[str, Any], step: dict[str, Any] | None = None
+) -> None:
     """Enrich the current grep step, and — only when this cell is a
     solo grep operation — the whole cell (title/status/summary/meta).
 
@@ -490,21 +504,23 @@ def _apply_grep_semantics(cell: Cell, data: dict[str, Any]) -> None:
     )
 
     obs = observation_from_event_data(data)
+    # Enrich the step the outcome was claimed for. Re-deriving `steps[-1]` here
+    # meant that when a second tool started before this one reported back, the
+    # tool-name guard below simply failed and the correct step kept its bare
+    # label -- the quiet half of the bug `_claim_step` fixes loudly.
+    step = step if step is not None else (cell.steps[-1] if cell.steps else None)
     if obs is None:
         # Event data lacks authoritative grep matches — enrich step with
         # a minimal fallback label rather than fabricating a zero-match
         # result.  This can happen in tests that fire raw events without
         # going through agent.py enrichment; in production the event data
         # always comes from enrich_grep_event with well-formed matches.
-        if cell.steps:
-            step = cell.steps[-1]
-            if str(step.get("tool") or "") == "grep":
-                fallback = str(data.get("summary") or "data unavailable")
-                step["label"] = f"grep · {fallback}"
-                step["summary"] = fallback
+        if step is not None and str(step.get("tool") or "") == "grep":
+            fallback = str(data.get("summary") or "data unavailable")
+            step["label"] = f"grep · {fallback}"
+            step["summary"] = fallback
         return
-    if cell.steps:
-        step = cell.steps[-1]
+    if step is not None:
         if str(step.get("tool") or "") == "grep":
             step["label"] = f"grep · {format_count_label(obs)}"
             step["summary"] = format_count_label(obs)
@@ -667,11 +683,11 @@ def reduce_event(state: UIState, kind: str, data: dict[str, Any] | None = None) 
                 # Enriches the step always; only mutates the whole cell
                 # (title/status/meta["file_list"]) when this is a solo
                 # list_files group — see _apply_list_files_semantics.
-                _apply_list_files_semantics(state.active_cell, data)
+                _apply_list_files_semantics(state.active_cell, data, prev)
             if name == "read_file":
-                _apply_read_file_semantics(state.active_cell, data)
+                _apply_read_file_semantics(state.active_cell, data, prev)
             if name == "grep":
-                _apply_grep_semantics(state.active_cell, data)
+                _apply_grep_semantics(state.active_cell, data, prev)
             # Compatibility: one scroll item per tool completion
             state.append_item(
                 ScrollItem(

@@ -363,6 +363,8 @@ def format_committed_history_fragments(
             color_depth=color_depth,
             expanded_state=cell.expanded,
             renderer_version=RENDERER_VERSION + "+frag",
+            unicode=unicode,
+            show_timestamps=state.show_timestamps,
         )
         frags = None
         if rc is not None and not selected:

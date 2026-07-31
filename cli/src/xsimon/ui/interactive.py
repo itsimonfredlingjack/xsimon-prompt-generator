@@ -381,13 +381,22 @@ class InteractivePresentation:
             self._process_updates(force=force)
             self._invalidate_ui()
 
+        # Marshal onto the UI thread. `Application.loop` is assigned in
+        # `run_async` and is None otherwise, so the branch is explicit rather
+        # than exception-driven: wrapping it in `except Exception` would have
+        # swallowed a genuine loss of thread safety exactly as silently as the
+        # `call_from_executor` call this replaced, which has not existed since
+        # prompt_toolkit 3.0 and so always fell through to the direct path.
+        loop = getattr(app, "loop", None)
+        if loop is not None:
+            loop.call_soon_threadsafe(_do)
+            return
+        # App not running yet: nothing else owns the terminal, so a direct call
+        # is safe. Failures here must not take down the caller's thread.
         try:
-            app.call_from_executor(_do)
-        except Exception:
-            try:
-                _do()
-            except Exception:
-                pass
+            _do()
+        except Exception:  # noqa: BLE001 — a redraw must never kill a worker
+            pass
 
     def _process_updates(self, *, force: bool = False) -> None:
         updates = self._queue.drain(force=force)
@@ -460,11 +469,13 @@ class InteractivePresentation:
             )
             self.state.set_status(StatusState.AWAITING_APPROVAL)
             self.state.awaiting_confirmation = True
+            # `make_cell` has no `details` parameter — passing one raised
+            # TypeError and took out the approval prompt. `render_approval`
+            # reads `body or details`, so the body alone already carried it.
             self.state.active_cell = make_cell(
                 CellKind.CONFIRMATION,
                 title="Approval required",
                 body=u.text,
-                details=u.text,
                 status=CellStatus.ACTIVE,
                 expandable=True,
             )

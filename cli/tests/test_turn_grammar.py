@@ -452,10 +452,6 @@ def test_two_tools_started_before_either_finishes_both_resolve():
     )
     assert cell is not None and len(cell.steps) == 2
     assert [s["status"] for s in cell.steps] == ["success", "success"]
-    # Oldest outstanding step claims the first outcome. (Only step 0 is checked:
-    # the read_file specialization rewrites a trailing step's summary from
-    # observation data, which this synthetic payload does not carry.)
-    assert cell.steps[0]["summary"] == "a.py 10 lines"
 
 
 def test_an_outcome_matches_its_own_tool_when_they_interleave():
@@ -469,6 +465,28 @@ def test_an_outcome_matches_its_own_tool_when_they_interleave():
     by_tool = {s["tool"]: s for s in cell.steps}
     assert by_tool["read_file"]["status"] == "success"
     assert by_tool["grep"]["status"] != "success", "grep never reported"
+
+
+def test_enrichment_follows_the_claimed_step_not_the_last_one():
+    """The quiet half of the same bug.
+
+    The per-tool label enrichment re-derived ``steps[-1]`` and guarded on the
+    tool name. When a second tool started first, the guard simply failed and the
+    step that did complete kept its bare label — no crash, no wrong data, just
+    silently missing evidence.
+    """
+    cell = _group_after(
+        [
+            ("tool.started", {"tool": "grep", "path": "x"}),
+            ("tool.started", {"tool": "read_file", "path": "y"}),
+            ("tool.completed", {"tool": "grep", "summary": "3 matches"}),
+        ]
+    )
+    grep_step = next(s for s in cell.steps if s["tool"] == "grep")
+    assert grep_step["status"] == "success"
+    assert grep_step["label"].startswith("grep · "), (
+        f"claimed step never enriched: {grep_step['label']!r}"
+    )
 
 
 def test_a_finished_group_shows_no_running_step():

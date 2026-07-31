@@ -9,6 +9,16 @@ from typing import Any
 
 @dataclass(frozen=True, slots=True)
 class CacheKey:
+    """Every input that can change a committed cell's rendered output.
+
+    A field missing here is a stale-cell bug waiting for someone to add a
+    toggle. ``unicode`` and ``show_timestamps`` were both absent even though
+    the first selects the entire glyph vocabulary (``▎`` vs ``|``, ``✓`` vs
+    ``+``) and the second adds or removes the timestamp — neither is toggled at
+    runtime today, but ``density`` sits in this key precisely because it is, so
+    the rule was already understood and these two were simply outside it.
+    """
+
     cell_id: str
     cell_revision: int
     terminal_width: int
@@ -17,6 +27,8 @@ class CacheKey:
     color_depth: str
     expanded_state: bool
     renderer_version: str
+    unicode: bool = True
+    show_timestamps: bool = True
 
     def as_tuple(self) -> tuple[Any, ...]:
         return (
@@ -28,6 +40,8 @@ class CacheKey:
             self.color_depth,
             self.expanded_state,
             self.renderer_version,
+            self.unicode,
+            self.show_timestamps,
         )
 
 
