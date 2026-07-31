@@ -22,6 +22,7 @@ from xsimon.ui.contracts import PresentationSink
 from xsimon.ui.plain import PlainPresentation
 from xsimon.ui.renderables import shortcuts_help
 from xsimon.ui.selection import UiMode, resolve_ui_mode
+from xsimon.ui.state import StatusState
 from xsimon.workspace import WorkspaceSettings
 
 HELP_TEXT = """Commands:
@@ -867,6 +868,19 @@ def _handle_slash(
     return None
 
 
+def _publish_turn_meta(parts: list[str], ui: PresentationSink) -> None:
+    """Per-turn telemetry belongs on the status bar, not in the transcript.
+
+    Elapsed time and round/tool counts are ephemeral turn state rather than
+    something that happened. As a transcript cell it was an orphan sitting at
+    the left margin — the only non-speaker line outside the turn's own block —
+    restating what the footer already tracks. The footer shows it while idle and
+    :meth:`UIState.set_status` drops it the moment the next turn starts.
+    """
+    if parts:
+        ui.set_status(StatusState.IDLE.value, turn=" · ".join(parts))
+
+
 def _meta_chat(result: object, ui: PresentationSink) -> None:
     usage = getattr(result, "usage", None)
     elapsed = getattr(result, "elapsed_seconds", None)
@@ -878,11 +892,10 @@ def _meta_chat(result: object, ui: PresentationSink) -> None:
         ct = getattr(usage, "completion_tokens", None)
         tt = getattr(usage, "total_tokens", None)
         if tt is not None:
-            parts.append(f"tokens={tt}")
+            parts.append(f"{tt} tokens")
         elif pt is not None or ct is not None:
-            parts.append(f"tokens={pt or 0}+{ct or 0}")
-    if parts:
-        ui.show_info(" · ".join(parts))
+            parts.append(f"{pt or 0}+{ct or 0} tokens")
+    _publish_turn_meta(parts, ui)
 
 
 def _meta_agent(result: object, ui: PresentationSink) -> None:
@@ -891,12 +904,35 @@ def _meta_agent(result: object, ui: PresentationSink) -> None:
     parts: list[str] = []
     if elapsed is not None:
         parts.append(f"{elapsed:.2f}s")
-    if term is not None:
-        parts.append(f"rounds={term.rounds}")
-        parts.append(f"tools={term.tool_calls_executed}")
-        parts.append(term.reason.value)
-    if parts:
-        ui.show_info(" · ".join(parts))
+    parts.extend(agent_meta_detail(term))
+    _publish_turn_meta(parts, ui)
+
+
+def _plural(n: int, noun: str) -> str:
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+
+def agent_meta_detail(term: object) -> list[str]:
+    """Round/tool/reason detail, omitted when it carries no information.
+
+    A plain chat reply is always one round with no tools and a clean
+    termination; reporting that after every turn is noise. Detail is kept when
+    tools actually ran, when the loop took more than one round, or when the turn
+    ended abnormally.
+    """
+    if term is None:
+        return []
+    rounds = getattr(term, "rounds", 0) or 0
+    tools = getattr(term, "tool_calls_executed", 0) or 0
+    reason = getattr(term, "reason", None)
+    reason_value = getattr(reason, "value", "") or ""
+    completed = reason_value == TerminationReason.COMPLETED.value
+    if completed and tools == 0 and rounds <= 1:
+        return []
+    detail = [_plural(rounds, "round"), _plural(tools, "tool")]
+    if not completed:
+        detail.append(reason_value)
+    return detail
 
 
 # Back-compat helpers used by older tests

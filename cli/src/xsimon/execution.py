@@ -20,7 +20,6 @@ from xsimon.command_policy import (
     BLOCKED_CLASSES,
     DEFAULT_TIMEOUT,
     MAX_PREVIEW_CHARS,
-    MAX_TIMEOUT,
     MIN_TIMEOUT,
     CommandClass,
     CommandClassification,

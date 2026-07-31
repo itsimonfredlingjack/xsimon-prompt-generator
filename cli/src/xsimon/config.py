@@ -473,7 +473,8 @@ def load_file_config(
     str | None,
     bool | None,
 ]:
-    """Return model, workspace_hint, workspace_settings, ui, session, context, sandbox, profile, hard_confirm."""
+    """Return model, workspace_hint, workspace_settings, ui, session, context,
+    sandbox, profile, hard_confirm."""
     data = _load_toml(path)
     model_raw: dict[str, Any] = {}
     ws_settings: dict[str, Any] = {}

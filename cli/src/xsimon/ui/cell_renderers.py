@@ -11,19 +11,21 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from xsimon.ui.cells import Cell, CellStatus
+from xsimon.ui.codeframe import frame_fragments, should_frame
 from xsimon.ui.presentation import (
     CellPresentation,
     PresentationKind,
     read_cell_presentation,
 )
 from xsimon.ui.renderables import StyleFrag
-from xsimon.ui.symbols import get_symbols
+from xsimon.ui.symbols import SignalSymbols, get_symbols
 from xsimon.ui.syntax import (
     finalize_markdown_fragments,
     highlight_code_fragments,
     render_assistant_streaming,
     sanitize_text,
 )
+from xsimon.ui.wrap import display_width, indent_lines, usable_width, wrap_prose
 
 
 def _ts(cell: Cell, *, show: bool) -> str:
@@ -46,16 +48,41 @@ def _frag_lines(parts: list[tuple[str, str]]) -> list[StyleFrag]:
     return out
 
 
-def _diff_detail_parts(detail: str) -> list[tuple[str, str]]:
-    parts: list[tuple[str, str]] = []
+def _diff_detail_parts(detail: str, *, width: int = 0) -> list[tuple[str, str]]:
+    """Style diff rows, banding changed lines to a shared content width.
+
+    The ``[+]`` / ``[-]`` badges stay: at low colour depth the band collapses to
+    a flat black and the badge becomes the only thing distinguishing an addition
+    from a removal.
+    """
+    changed = {"class:diff.added", "class:diff.removed"}
+    rows: list[tuple[str, str]] = []
     for dl in detail.splitlines():
+        # A unified diff marks every row in column 0 — `+`, `-`, or a space for
+        # context. Dropping exactly one character puts all three kinds of body
+        # on the same column; keeping the context row's leading space (as this
+        # used to) left it one column right of the changes it sits between.
+        body = dl[1:] if dl[:1] in {"+", "-", " "} else dl
         if dl.startswith("+") and not dl.startswith("+++"):
-            parts.append(("class:diff.added", f"  [+] {dl[1:]}"))
+            rows.append(("class:diff.added", f"[+] {body}"))
         elif dl.startswith("-") and not dl.startswith("---"):
-            parts.append(("class:diff.removed", f"  [-] {dl[1:]}"))
+            rows.append(("class:diff.removed", f"[-] {body}"))
         else:
-            parts.append(("class:diff.context", f"      {dl}"))
-    return parts
+            # The badge occupies the gutter the code frame gives its rail, so
+            # diff bodies and framed code share one content column.
+            rows.append(("class:diff.context", f"    {body}".rstrip()))
+    # Shrink-to-content: pad only the changed rows, and only out to the widest
+    # of them, so the band is a rectangle without running to the terminal edge.
+    banded = [t for s, t in rows if s in changed]
+    if not banded:
+        return rows
+    content = max(display_width(t) for t in banded)
+    if width > 0:
+        content = min(content, usable_width(width))
+    return [
+        (s, t + " " * max(0, content - display_width(t))) if s in changed else (s, t)
+        for s, t in rows
+    ]
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,10 +92,71 @@ class RenderContext:
     selected: bool = False
     finalize_syntax: bool = True
     show_timestamps: bool = True
+    # 0 = no wrapping (plain renderers and tests); interactive passes the
+    # measured terminal width so prose wraps on word boundaries.
+    width: int = 0
 
 
 def _sel(ctx: RenderContext) -> str:
     return " ›" if ctx.selected else ""
+
+
+# One header grammar for every cell kind: «mark noun · subject · evidence».
+#
+# Before this existed each renderer built its own line and they drifted into
+# five different shapes — some with a glyph, some without, some spelling out a
+# status the glyph had already given ("✓ command · completed"). The grammar is a
+# function rather than a convention so a new renderer cannot quietly invent a
+# sixth shape.
+#
+# The mark carries the status. A status *word* is only added when the glyph
+# cannot say it: ✗ covers failed / cancelled / stale alike, so those need the
+# word, while ✓ fully covers success and "completed" is noise beside it.
+# Only pure status echoes belong here. "applied" and "reverted" say what
+# happened to the file, which the mark does not — they are evidence, not noise.
+_IMPLIED_BY_SUCCESS = frozenset(
+    {"ok", "okay", "success", "successful", "completed", "complete", "done"}
+)
+
+
+def _status_mark(status: CellStatus, sym: SignalSymbols) -> tuple[str, str]:
+    """(glyph, style) for a cell status — the single status vocabulary."""
+    if status is CellStatus.ACTIVE:
+        return sym.active, "class:accent"
+    if status is CellStatus.SUCCESS:
+        return sym.verified, "class:status.success"
+    if status is CellStatus.DENIED:
+        return sym.decision, "class:status.warning"
+    if status in (CellStatus.CANCELLED, CellStatus.FAILED, CellStatus.STALE):
+        return sym.failed, "class:status.error"
+    return sym.step, "class:text.secondary"
+
+
+def _evidence(word: str, status: CellStatus) -> str:
+    """Drop an outcome word the success mark has already delivered."""
+    w = (word or "").strip()
+    if status is CellStatus.SUCCESS and w.lower() in _IMPLIED_BY_SUCCESS:
+        return ""
+    return w
+
+
+def _header(
+    status: CellStatus, noun: str, *parts: str, ctx: RenderContext
+) -> tuple[str, str]:
+    """Build one header line as (style, text)."""
+    sym = get_symbols(unicode=ctx.unicode)
+    glyph, style = _status_mark(status, sym)
+    bits = " · ".join([noun, *[p.strip() for p in parts if p and p.strip()]])
+    return style, f"{glyph} {bits}{_sel(ctx)}"
+
+
+# One content column for both speakers: labels break out to the left margin,
+# bodies align under a shared indent.
+BODY_INDENT = "  "
+
+
+def _body_budget(width: int) -> int:
+    return usable_width(width, BODY_INDENT)
 
 
 def render_user_task(cell: Cell, pres: CellPresentation, ctx: RenderContext) -> list[StyleFrag]:
@@ -80,8 +168,10 @@ def render_user_task(cell: Cell, pres: CellPresentation, ctx: RenderContext) -> 
     head += _sel(ctx)
     lines: list[tuple[str, str]] = [("class:text.muted", head)]
     body = sanitize_text(cell.body or "")
+    # Body carries the shared indent, so wrap against the remaining columns.
+    body = wrap_prose(body, _body_budget(ctx.width))
     for bl in body.splitlines() or [""]:
-        lines.append(("class:text.primary", f"  {bl}"))
+        lines.append(("class:text.primary", f"{BODY_INDENT}{bl}"))
     return _frag_lines(lines)
 
 
@@ -98,31 +188,29 @@ def _paint_prose_primary(frags: list[StyleFrag]) -> list[StyleFrag]:
     return out
 
 
-def _indent_fragments(frags: list[StyleFrag], indent: str = "  ") -> list[StyleFrag]:
-    """Prefix each visual line with *indent* without flattening styles."""
-    if not frags:
+def indent_fragments(frags: list[StyleFrag], indent: str = "  ") -> list[StyleFrag]:
+    """Prefix each visual line with *indent* without flattening styles.
+
+    Blank lines are left bare: indenting one turns the indent into trailing
+    whitespace, invisible on screen and noise in the flattened text.
+    """
+    if not frags or not indent:
         return frags
     out: list[StyleFrag] = []
-    at_line_start = True
+    pending = True  # at the start of a line, indent not yet emitted
     for style, text in frags:
         if not text:
             continue
-        start = 0
-        while start <= len(text):
-            if start == len(text):
-                break
-            if at_line_start:
+        for i, part in enumerate(text.split("\n")):
+            if i:
+                out.append(("", "\n"))
+                pending = True
+            if not part:
+                continue
+            if pending:
                 out.append(("", indent))
-                at_line_start = False
-            nl = text.find("\n", start)
-            if nl < 0:
-                out.append((style, text[start:]))
-                break
-            if nl > start:
-                out.append((style, text[start:nl]))
-            out.append(("", "\n"))
-            at_line_start = True
-            start = nl + 1
+                pending = False
+            out.append((style, part))
     return out
 
 
@@ -147,7 +235,9 @@ def render_assistant_text(
     sym = get_symbols(unicode=ctx.unicode)
     body = cell.body or ""
     if cell.status is CellStatus.ACTIVE:
-        body = render_assistant_streaming(body)
+        body = render_assistant_streaming(
+            body, width=ctx.width, unicode=ctx.unicode, indent=BODY_INDENT
+        )
         if body:
             lines: list[tuple[str, str]] = [
                 ("class:brand", f"xsimon  streaming{_sel(ctx)}")
@@ -167,9 +257,25 @@ def render_assistant_text(
     out: list[StyleFrag] = [head]
     if ctx.finalize_syntax:
         # Keep token styles: do not finalize to a string then re-paint primary.
-        body_frags = finalize_markdown_fragments(body)
+        body_frags = finalize_markdown_fragments(
+            body, width=ctx.width, unicode=ctx.unicode, indent=BODY_INDENT
+        )
     else:
-        body_frags = [("", sanitize_text(body))] if body else []
+        body_frags = (
+            [
+                (
+                    "",
+                    indent_lines(
+                        wrap_prose(
+                            sanitize_text(body), _body_budget(ctx.width)
+                        ),
+                        BODY_INDENT,
+                    ),
+                )
+            ]
+            if body
+            else []
+        )
     body_frags = _paint_prose_primary(_rstrip_trailing_newline(body_frags))
     if body_frags:
         out.append(("", "\n"))
@@ -185,21 +291,36 @@ def render_code(cell: Cell, pres: CellPresentation, ctx: RenderContext) -> list[
     lang = pres.language or "code"
     path_bit = f" · {pres.path}" if pres.path else ""
     out: list[StyleFrag] = [
-        ("class:accent", f"{sym.step} code · {lang}{path_bit}{_sel(ctx)}"),
+        # A header carries a mark, not a rail; this cell reports no status.
+        ("class:accent", f"{sym.ready} code · {lang}{path_bit}{_sel(ctx)}"),
     ]
     body = sanitize_text(cell.body or "")
     if not body:
         return out
     if ctx.finalize_syntax and cell.status is not CellStatus.ACTIVE:
         if "```" in body:
-            body_frags = finalize_markdown_fragments(body)
+            body_frags = finalize_markdown_fragments(
+                body, width=ctx.width, unicode=ctx.unicode
+            )
+            body_frags = _paint_prose_primary(_rstrip_trailing_newline(body_frags))
         else:
-            body_frags = highlight_code_fragments(body, pres.language or "")
+            code = highlight_code_fragments(body, pres.language or "")
+            if should_frame(ctx.width):
+                # Already framed: the rail supplies the indent.
+                body_frags = frame_fragments(
+                    _rstrip_trailing_newline(code),
+                    language=pres.language or "",
+                    width=ctx.width,
+                    unicode=ctx.unicode,
+                )
+            else:
+                body_frags = indent_fragments(
+                    _paint_prose_primary(_rstrip_trailing_newline(code))
+                )
     else:
-        body_frags = [("", body)]
-    body_frags = _indent_fragments(
-        _paint_prose_primary(_rstrip_trailing_newline(body_frags))
-    )
+        body_frags = indent_fragments(
+            _paint_prose_primary(_rstrip_trailing_newline([("", body)]))
+        )
     out.append(("", "\n"))
     out.extend(body_frags)
     return out
@@ -263,23 +384,33 @@ def render_tool_step(cell: Cell, pres: CellPresentation, ctx: RenderContext) -> 
 
     # Terminal status must not collapse to success: cancelled/denied/stale are
     # failure-class signals; only SUCCESS uses the verified mark.
-    if cell.status is CellStatus.ACTIVE:
-        head = f"{sym.active} {count} · {title}{_sel(ctx)}"
-        head_style = "class:accent"
-    elif cell.status is CellStatus.SUCCESS:
-        head = f"{sym.verified} {count} · {title}{_sel(ctx)}"
-        head_style = "class:status.success"
-    elif cell.status is CellStatus.DENIED:
-        head = f"{sym.decision} {count} · denied · {title}{_sel(ctx)}"
-        head_style = "class:status.warning"
+    if cell.status is CellStatus.DENIED:
+        outcome = "denied"
     elif cell.status is CellStatus.CANCELLED:
-        head = f"{sym.failed} {count} · cancelled · {title}{_sel(ctx)}"
-        head_style = "class:status.error"
+        outcome = "cancelled"
+    elif cell.status is CellStatus.STALE:
+        outcome = "stale"
+    elif cell.status not in (CellStatus.ACTIVE, CellStatus.SUCCESS):
+        outcome = "failed"
     else:
-        outcome = "stale" if cell.status is CellStatus.STALE else "failed"
-        head = f"{sym.failed} {count} · {outcome} · {title}{_sel(ctx)}"
-        head_style = "class:status.error"
-    lines: list[tuple[str, str]] = [(head_style, head)]
+        outcome = ""
+    # A group with no steps has no count worth reporting and used to render as a
+    # bare "tools" — a whole cell that said nothing. Promote the title to the
+    # subject and let the details be the evidence, matching how the single-tool
+    # renderers (grep / read_file / list_files) already read.
+    detail_rows = [d.strip() for d in (cell.details or "").strip().splitlines() if d.strip()]
+    if steps:
+        lines: list[tuple[str, str]] = [
+            _header(cell.status, count, title, outcome, ctx=ctx)
+        ]
+    elif len(detail_rows) == 1:
+        lines = [_header(cell.status, title, detail_rows[0], outcome, ctx=ctx)]
+        detail_rows = []
+    else:
+        lines = [_header(cell.status, title, outcome, ctx=ctx)]
+    if not steps:
+        for dl in detail_rows[:3]:
+            lines.append(("class:text.secondary", f"  {dl}"))
     cell_cancelled = cell.status is CellStatus.CANCELLED
     # Summary footer owns the terminal rail when present (avoid double ╰─).
     summary_footer = ""
@@ -291,12 +422,11 @@ def render_tool_step(cell: Cell, pres: CellPresentation, ctx: RenderContext) -> 
     ):
         summary_footer = cell.summary
 
-    for i, step in enumerate(steps):
+    for step in steps:
         st = str(step.get("status") or "")
         tool = str(step.get("tool") or pres.provenance or "")
         label = str(step.get("label") or tool or "")
         detail = _step_detail(tool, label)
-        is_last = i == len(steps) - 1
         show_status = True
         # Incomplete steps on a cancelled group render as cancelled, not success
         if st in {"cancelled", "canceled"} or (
@@ -305,40 +435,31 @@ def render_tool_step(cell: Cell, pres: CellPresentation, ctx: RenderContext) -> 
             st_label = "cancel"
             prefix = sym.failed
             row_style = "class:status.error"
-        elif st == "failed":
+        # Every row carries the same containment glyph. Status lives in the
+        # status column and its colour, never in the gutter — mixing marks and
+        # rails in one column is what made the tool block read as a different
+        # kind of thing from the code block it sits under.
+        prefix = sym.block_rail
+        if st == "failed":
             st_label = "fail"
-            prefix = sym.failed
             row_style = "class:status.error"
         elif st == "denied":
             st_label = "denied"
-            prefix = sym.decision
             row_style = "class:status.warning"
         elif st == "stale":
             st_label = "stale"
-            prefix = sym.failed
             row_style = "class:status.error"
         elif st == "success":
             st_label = ""
             show_status = False
             row_style = "class:status.success"
-            if (
-                is_last
-                and cell.status is CellStatus.SUCCESS
-                and not compact
-                and not summary_footer
-            ):
-                prefix = sym.rail_end
-            else:
-                prefix = sym.step
         elif st in {"running", "active", "pending"} or (
             cell.status is CellStatus.ACTIVE and st in {"", "running", "active", "pending"}
         ):
             st_label = "running" if st in {"running", "active", ""} else (st or "…")
-            prefix = sym.active if st in {"running", "active", ""} else sym.step
             row_style = "class:accent"
         else:
             st_label = st or "·"
-            prefix = sym.step
             row_style = "class:text.secondary"
 
         tool_col = f"{tool:<10}" if tool else ""
@@ -365,7 +486,7 @@ def render_tool_step(cell: Cell, pres: CellPresentation, ctx: RenderContext) -> 
         if cell.expanded and step.get("summary"):
             lines.append(("class:text.muted", f"    {step['summary']}"))
     if summary_footer:
-        lines.append(("class:text.secondary", f"{sym.rail_end} {summary_footer}"))
+        lines.append(("class:text.secondary", f"{sym.block_rail} {summary_footer}"))
     return _frag_lines(lines)
 
 
@@ -576,16 +697,19 @@ def render_file_content(cell: Cell, pres: CellPresentation, ctx: RenderContext) 
 
 
 def _command_outcome_label(cell: Cell, pres: CellPresentation) -> str:
-    """Human outcome for command headers — never double-print exit codes."""
+    """Evidence for a command header — never a word the mark already carried.
+
+    ``✓`` says "completed", so spelling it out costs a column and tells the
+    reader nothing new. ``✗`` is shared by failed / cancelled / stale, so those
+    keep their word; the exit code alone would not say which one happened.
+    """
     summary = (cell.summary or "").strip()
     status = cell.status
     exit_code = pres.exit_code
     if status is CellStatus.SUCCESS:
         if exit_code is not None:
-            return f"completed · exit {exit_code}"
-        if summary:
-            return summary
-        return "completed"
+            return f"exit {exit_code}"
+        return _evidence(summary, status)
     if status is CellStatus.DENIED:
         if "block" in summary.lower():
             return "blocked"
@@ -605,18 +729,12 @@ def _command_outcome_label(cell: Cell, pres: CellPresentation) -> str:
 def render_diff(cell: Cell, pres: CellPresentation, ctx: RenderContext) -> list[StyleFrag]:
     sym = get_symbols(unicode=ctx.unicode)
     if cell.kind.value == "edit_result":
-        if cell.status is CellStatus.SUCCESS:
-            mark, st_style = sym.verified, "class:status.success"
-        elif cell.status is CellStatus.DENIED:
-            mark, st_style = sym.decision, "class:status.warning"
-        elif cell.status is CellStatus.CANCELLED:
-            mark, st_style = sym.failed, "class:status.error"
-        else:
-            mark, st_style = sym.failed, "class:status.error"
         title = cell.title or pres.path or "edit"
-        outcome = cell.summary or pres.status or cell.status.value
+        outcome = _evidence(
+            cell.summary or pres.status or cell.status.value, cell.status
+        )
         lines: list[tuple[str, str]] = [
-            (st_style, f"{mark} edit result · {title} · {outcome}{_sel(ctx)}"),
+            _header(cell.status, "edit", title, outcome, ctx=ctx)
         ]
         detail = cell.details or cell.body or ""
         if cell.expanded and detail:
@@ -625,7 +743,7 @@ def render_diff(cell: Cell, pres: CellPresentation, ctx: RenderContext) -> list[
                 ln.startswith(("+", "-", "@@", "---", "+++"))
                 for ln in detail.splitlines()[:20]
             ):
-                lines.extend(_diff_detail_parts(detail))
+                lines.extend(_diff_detail_parts(detail, width=ctx.width))
             else:
                 for bl in detail.splitlines() or [""]:
                     lines.append(("class:text.primary", bl))
@@ -653,7 +771,7 @@ def render_diff(cell: Cell, pres: CellPresentation, ctx: RenderContext) -> list[
         if not cell.expanded and cell.expandable and detail.count("\n") > 12:
             lines.append(("class:text.muted", "  collapsed · Ctrl+X E to expand"))
         else:
-            lines.extend(_diff_detail_parts(detail))
+            lines.extend(_diff_detail_parts(detail, width=ctx.width))
     return _frag_lines(lines)
 
 
@@ -686,11 +804,11 @@ def render_command(cell: Cell, pres: CellPresentation, ctx: RenderContext) -> li
 def render_command_output(
     cell: Cell, pres: CellPresentation, ctx: RenderContext
 ) -> list[StyleFrag]:
-    sym = get_symbols(unicode=ctx.unicode)
     cmd = pres.command or cell.title or "command"
     if cell.status is CellStatus.ACTIVE:
+        # Subject before evidence: what ran is what the eye is looking for.
         lines: list[tuple[str, str]] = [
-            ("class:accent", f"{sym.active} command · running · {cmd}{_sel(ctx)}"),
+            _header(cell.status, "command", cmd, "running", ctx=ctx)
         ]
         if cell.stdout:
             out = cell.stdout
@@ -707,18 +825,8 @@ def render_command_output(
                 lines.append(("class:status.error", bl))
         return _frag_lines(lines)
 
-    if cell.status is CellStatus.SUCCESS:
-        mark, st_style = sym.verified, "class:status.success"
-    elif cell.status is CellStatus.DENIED:
-        mark, st_style = sym.decision, "class:status.warning"
-    elif cell.status is CellStatus.CANCELLED:
-        mark, st_style = sym.failed, "class:status.error"
-    else:
-        mark, st_style = sym.failed, "class:status.error"
     outcome = _command_outcome_label(cell, pres)
-    lines = [
-        (st_style, f"{mark} command · {outcome} · {cmd}{_sel(ctx)}"),
-    ]
+    lines = [_header(cell.status, "command", cmd, outcome, ctx=ctx)]
     has_output = bool((cell.stdout or "").strip() or (cell.stderr or "").strip())
     if cell.expanded:
         if cell.stdout:
@@ -762,13 +870,16 @@ def render_approval(cell: Cell, pres: CellPresentation, ctx: RenderContext) -> l
 
 
 def render_verification(cell: Cell, pres: CellPresentation, ctx: RenderContext) -> list[StyleFrag]:
-    sym = get_symbols(unicode=ctx.unicode)
     if cell.kind.value == "completion":
+        # "✓ complete" followed by a "done" summary said the same thing twice.
         lines: list[tuple[str, str]] = [
-            ("class:status.success", f"{sym.verified} complete{_sel(ctx)}"),
+            _header(
+                CellStatus.SUCCESS,
+                "complete",
+                _evidence(cell.summary or "", CellStatus.SUCCESS),
+                ctx=ctx,
+            )
         ]
-        if cell.summary:
-            lines.append(("class:text.secondary", f"  {cell.summary}"))
         if cell.body and cell.body != cell.summary:
             for bl in cell.body.splitlines() or [""]:
                 lines.append(("class:text.primary", f"  {bl}"))
@@ -779,13 +890,14 @@ def render_verification(cell: Cell, pres: CellPresentation, ctx: RenderContext) 
             lines.append(("class:text.muted", f"  files    {meta['files_changed']}"))
         return _frag_lines(lines)
 
-    if cell.status is CellStatus.SUCCESS:
-        mark, st_style = sym.verified, "class:status.success"
-    else:
-        mark, st_style = sym.failed, "class:status.error"
-    lines = [(st_style, f"{mark} validated{_sel(ctx)}")]
-    if cell.summary:
-        lines.append(("class:text.secondary", f"  outcome  {cell.summary}"))
+    lines = [
+        _header(
+            cell.status,
+            "validated",
+            _evidence(cell.summary or "", cell.status),
+            ctx=ctx,
+        )
+    ]
     detail = cell.details or cell.body or ""
     meta = cell.meta or {}
     if not detail and meta.get("detail"):
@@ -852,6 +964,7 @@ def render_cell_fragments(
     finalize_syntax: bool = True,
     color: bool = True,
     show_timestamps: bool = True,
+    width: int = 0,
     presentation: CellPresentation | None = None,
 ) -> list[StyleFrag]:
     """Render one cell via semantic presentation dispatch."""
@@ -863,6 +976,7 @@ def render_cell_fragments(
         selected=selected,
         finalize_syntax=finalize_syntax,
         show_timestamps=show_timestamps,
+        width=width,
     )
     renderer = resolve_renderer(pres.kind)
     return renderer(cell, pres, ctx)

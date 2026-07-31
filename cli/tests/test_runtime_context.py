@@ -56,9 +56,17 @@ def test_collapse_old_tool_messages():
         {"role": "assistant", "content": "", "tool_calls": []},
         {"role": "tool", "content": long_payload, "tool_call_id": "1"},
         {"role": "assistant", "content": ""},
-        {"role": "tool", "content": json.dumps({"exit_code": 0, "stdout": "short"}), "tool_call_id": "2"},
+        {
+            "role": "tool",
+            "content": json.dumps({"exit_code": 0, "stdout": "short"}),
+            "tool_call_id": "2",
+        },
         {"role": "assistant", "content": ""},
-        {"role": "tool", "content": json.dumps({"exit_code": 1, "stdout": "y" * 50}), "tool_call_id": "3"},
+        {
+            "role": "tool",
+            "content": json.dumps({"exit_code": 1, "stdout": "y" * 50}),
+            "tool_call_id": "3",
+        },
     ]
     out, n = collapse_old_tool_messages(messages, keep_recent=2, max_chars=200)
     assert n >= 1

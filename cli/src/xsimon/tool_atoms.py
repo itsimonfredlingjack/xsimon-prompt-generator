@@ -266,7 +266,8 @@ def collect_atoms_from_messages(
             paths.append(p)
         e = str(atoms.get("error") or "").strip()
         if not e and isinstance(atoms.get("exit_code"), int) and atoms["exit_code"] != 0:
-            e = f"exit={atoms['exit_code']} {atoms.get('command') or atoms.get('tool') or ''}".strip()
+            detail = atoms.get("command") or atoms.get("tool") or ""
+            e = f"exit={atoms['exit_code']} {detail}".strip()
         if e and e not in seen_e:
             seen_e.add(e)
             errors.append(e[:200])

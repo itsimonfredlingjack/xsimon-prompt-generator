@@ -21,7 +21,10 @@ SCHEMA: dict[str, Any] = {
     "properties": {
         "pattern": {
             "type": "string",
-            "description": "Regex (content mode) or filename substring/glob-ish regex (filename mode).",
+            "description": (
+                "Regex (content mode) or filename substring/glob-ish regex "
+                "(filename mode)."
+            ),
             "minLength": 1,
         },
         "path": {
@@ -35,7 +38,10 @@ SCHEMA: dict[str, Any] = {
         "search_mode": {
             "type": "string",
             "enum": ["content", "filename"],
-            "description": "content = search file bodies; filename = match path names only. Default content.",
+            "description": (
+                "content = search file bodies; filename = match path names only. "
+                "Default content."
+            ),
         },
     },
     "required": ["pattern"],
