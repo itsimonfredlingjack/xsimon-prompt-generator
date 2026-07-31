@@ -942,7 +942,9 @@ def test_resume_command_receipt(tmp_path: Path):
     assert "pytest" in (cmd_cells[0].title or "")
     texts = [format_cell(c) for c in cmd_cells]
     heads = [t.splitlines()[0] for t in texts]
-    assert any("completed" in h and "exit 0" in h for h in heads)
+    # Success is carried by the ✓ mark and the exit code; see
+    # test_command_outcomes_are_human_and_not_double_exit for why not the word.
+    assert any("✓" in h and "exit 0" in h for h in heads)
     assert any("timed out" in h for h in heads)
     assert any("denied" in h for h in heads)
     assert any("cancelled" in h for h in heads)

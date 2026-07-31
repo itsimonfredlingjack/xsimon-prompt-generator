@@ -141,6 +141,12 @@ class UIState:
         self.status = state
         if meta:
             self.status_meta = {**self.status_meta, **meta}
+        if state is not StatusState.IDLE and "turn" in self.status_meta:
+            # `turn` is the last turn's telemetry. Leaving it in place would
+            # report the previous turn's timing over the one now running.
+            self.status_meta = {
+                k: v for k, v in self.status_meta.items() if k != "turn"
+            }
 
     def scroll_to_bottom(self) -> None:
         self.follow_bottom = True
@@ -303,6 +309,35 @@ def _human_tool_group_title(steps: list[dict[str, Any]], current_name: str) -> s
     if verb == "shell":
         return "Running command"
     return "Working"
+
+
+_PENDING_STEP_STATUSES = frozenset({"", "active", "running", "pending"})
+
+
+def _claim_step(cell: Cell, name: str) -> dict[str, Any] | None:
+    """The step a ``tool.completed`` / ``tool.failed`` event belongs to.
+
+    These events used to resolve ``steps[-1]`` unconditionally. When two tools
+    were started before either reported back — the agent requesting a second
+    read while the first is still in flight — the outcome landed on the newest
+    row and the earlier step stayed "running" forever, inside a group whose own
+    header had already resolved to ✓.
+
+    Match on the tool name and take the oldest outstanding step, since the agent
+    loop dispatches in order. Falling back to any outstanding step, and only
+    then to the last one, keeps the previous behaviour for the single-step case.
+    """
+    steps = cell.steps or []
+    for step in steps:
+        if (
+            str(step.get("tool") or "") == name
+            and step.get("status") in _PENDING_STEP_STATUSES
+        ):
+            return step
+    for step in steps:
+        if step.get("status") in _PENDING_STEP_STATUSES:
+            return step
+    return steps[-1] if steps else None
 
 
 def _finalize_active_tool_group(state: UIState, *, status: CellStatus = CellStatus.SUCCESS) -> None:
@@ -611,8 +646,8 @@ def reduce_event(state: UIState, kind: str, data: dict[str, Any] | None = None) 
         name = str(data.get("tool") or data.get("name") or "tool")
         summary = str(data.get("summary") or "completed")
         if state.active_cell and state.active_cell.kind is CellKind.TOOL_GROUP:
-            if state.active_cell.steps:
-                prev = state.active_cell.steps[-1]
+            prev = _claim_step(state.active_cell, name)
+            if prev is not None:
                 prev["status"] = "success"
                 prev["summary"] = summary
                 # Keep path/pattern from the started step when completion omits them
@@ -765,9 +800,10 @@ def reduce_event(state: UIState, kind: str, data: dict[str, Any] | None = None) 
             state.clear_live()
             return state
         if state.active_cell and state.active_cell.kind is CellKind.TOOL_GROUP:
-            if state.active_cell.steps:
-                state.active_cell.steps[-1]["status"] = "failed"
-                state.active_cell.steps[-1]["summary"] = summary
+            failed_step = _claim_step(state.active_cell, name)
+            if failed_step is not None:
+                failed_step["status"] = "failed"
+                failed_step["summary"] = summary
             state.active_cell.finalize(status=CellStatus.FAILED)
             state.commit_cell(state.active_cell)
             state.active_cell = None

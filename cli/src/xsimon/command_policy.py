@@ -521,7 +521,11 @@ def classify_command(
     strict (default/coding): unknown → BLOCK.
     host (operator): almost everything allowed; high-risk tagged for CONFIRM.
     """
-    mode = ShellPolicyMode(str(policy_mode)) if not isinstance(policy_mode, ShellPolicyMode) else policy_mode
+    mode = (
+        policy_mode
+        if isinstance(policy_mode, ShellPolicyMode)
+        else ShellPolicyMode(str(policy_mode))
+    )
     if mode is ShellPolicyMode.HOST:
         return _classify_command_host(argv)
     return _classify_command_strict(argv)

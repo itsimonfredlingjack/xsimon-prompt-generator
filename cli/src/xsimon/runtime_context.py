@@ -152,7 +152,9 @@ def collapse_old_tool_messages(
     return out, collapsed
 
 
-def should_collapse_by_turns(tool_calls_executed: int, *, every_n: int = DEFAULT_COLLAPSE_EVERY_N) -> bool:
+def should_collapse_by_turns(
+    tool_calls_executed: int, *, every_n: int = DEFAULT_COLLAPSE_EVERY_N
+) -> bool:
     if every_n <= 0:
         return False
     return tool_calls_executed > 0 and tool_calls_executed % every_n == 0

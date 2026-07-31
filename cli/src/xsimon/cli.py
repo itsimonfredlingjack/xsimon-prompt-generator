@@ -575,12 +575,10 @@ def _cmd_oneshot_agent(
         ui.show_error(result.termination.message)
         return PENDING_CONFIRMATION
 
-    meta_parts = [
-        f"{result.elapsed_seconds:.2f}s",
-        f"rounds={result.termination.rounds}",
-        f"tools={result.termination.tool_calls_executed}",
-        result.termination.reason.value,
-    ]
+    from xsimon.repl import agent_meta_detail
+
+    meta_parts = [f"{result.elapsed_seconds:.2f}s"]
+    meta_parts.extend(agent_meta_detail(result.termination))
     ui.show_info(" · ".join(meta_parts))
     return SUCCESS
 

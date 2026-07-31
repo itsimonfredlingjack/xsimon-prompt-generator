@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from pytest_httpserver import HTTPServer
 
+from helpers import expect_chat_sequence, sse_chat_body
 from xsimon.agent import Agent, AgentLimits
 from xsimon.client import LlamaClient
 from xsimon.command_policy import (
@@ -26,12 +27,10 @@ from xsimon.permissions import (
 )
 from xsimon.profile import AgentProfile, presets_for
 from xsimon.prompts import build_system_prompt
-from xsimon.protocol import ToolCall, ToolCallSource, ToolStatus
+from xsimon.protocol import ToolCall, ToolCallSource
 from xsimon.sandbox import SandboxConfig
 from xsimon.tools.registry import default_registry
 from xsimon.workspace import Workspace, WorkspaceSettings
-
-from helpers import expect_chat_sequence, sse_chat_body
 
 
 def _ws(tmp_path: Path) -> Workspace:

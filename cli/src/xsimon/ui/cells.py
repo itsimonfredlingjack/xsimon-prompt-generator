@@ -39,7 +39,7 @@ class CellStatus(StrEnum):
     IDLE = "idle"
 
 
-RENDERER_VERSION = "sc-2"
+RENDERER_VERSION = "sc-4"
 
 
 def new_cell_id() -> str:

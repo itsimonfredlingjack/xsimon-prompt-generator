@@ -9,6 +9,7 @@ reduces presentation state, and issues bounded invalidates.
 
 from __future__ import annotations
 
+import shutil
 import sys
 import threading
 import time
@@ -61,7 +62,7 @@ from xsimon.ui.state import (
     finalize_assistant,
     reduce_event,
 )
-from xsimon.ui.theme import color_depth_label, resolve_theme
+from xsimon.ui.theme import color_depth_label, resolve_theme, supports_truecolor
 from xsimon.ui.title import TerminalTitle
 
 try:
@@ -80,11 +81,32 @@ try:
     from prompt_toolkit.layout.controls import BufferControl
     from prompt_toolkit.layout.dimension import Dimension
     from prompt_toolkit.layout.processors import AfterInput, ConditionalProcessor
+    from prompt_toolkit.output.color_depth import ColorDepth
     from prompt_toolkit.styles import Style
 
     HAS_PROMPT_TOOLKIT = True
 except ImportError:  # pragma: no cover
     HAS_PROMPT_TOOLKIT = False
+
+
+# Pins the history viewport to the tail of the transcript.
+#
+# A FormattedTextControl renders from the top of its content and never scrolls
+# on its own, so once the transcript outgrew the window everything new landed
+# below the fold — the newest output was the one thing you could never see.
+# prompt_toolkit scrolls a Window to keep the cursor visible, and a zero-width
+# `[SetCursorPosition]` fragment is how a formatted-text control declares where
+# that cursor is (`FormattedTextControl.create_content` scans for it). Appending
+# it last therefore anchors the view to the final line.
+#
+# It is appended *after* `trim_fragments_lines`, so the scroll-up keys still
+# work: they drop trailing lines and the anchor follows them up the buffer.
+CURSOR_ANCHOR = "[SetCursorPosition]"
+
+# Fallback when the terminal size cannot be measured (not a TTY, probe failed).
+DEFAULT_TERMINAL_WIDTH = 80
+# Below this, chrome costs more than it conveys; renderers stop wrapping.
+MIN_TERMINAL_WIDTH = 20
 
 
 class InteractivePresentation:
@@ -186,7 +208,7 @@ class InteractivePresentation:
         self._spinner_on = False
         self._drain_pending = False
         self._use_alt_screen = self._resolve_alt_screen()
-        self._terminal_width = 80
+        self._terminal_width = DEFAULT_TERMINAL_WIDTH
         self._branch_label = detect_git_branch(
             workspace_label or self.state.workspace_label or None
         )
@@ -198,6 +220,32 @@ class InteractivePresentation:
             unicode_enabled=self.unicode,
             plain=False,
         )
+
+    def _refresh_terminal_width(self) -> int:
+        """Resolve the live terminal width, invalidating width-keyed caches.
+
+        Called at the top of each render pass: prompt_toolkit handles SIGWINCH
+        and redraws, but nothing here was reading the new size, so every
+        width-dependent renderer saw a constant 80 forever.
+        """
+        width = DEFAULT_TERMINAL_WIDTH
+        app = self._app
+        try:
+            if app is not None:
+                width = int(app.output.get_size().columns)
+            else:
+                width = int(shutil.get_terminal_size((DEFAULT_TERMINAL_WIDTH, 24)).columns)
+        except Exception:  # noqa: BLE001 — never let measurement break a redraw
+            width = DEFAULT_TERMINAL_WIDTH
+        if width < MIN_TERMINAL_WIDTH:
+            width = MIN_TERMINAL_WIDTH
+        if width != self._terminal_width:
+            self._terminal_width = width
+            # Committed fragments are cached per width; drop them on resize.
+            self._cache.invalidate_width()
+            self._shell_cache = None
+            self._shell_cache_key = None
+        return width
 
     def _resolve_alt_screen(self) -> bool:
         mode = (self.prefs.alternate_screen or "auto").lower()
@@ -544,6 +592,15 @@ class InteractivePresentation:
             mouse_support=False,
             erase_when_done=True,
             min_redraw_interval=min_redraw,
+            # Left as None unless the terminal is known to render 24-bit exactly.
+            # prompt_toolkit's vt100 default is DEPTH_8_BIT, which quantizes the
+            # theme to the 256-colour cube and compresses the emphasis
+            # hierarchy; None keeps that conservative default everywhere else.
+            color_depth=(
+                ColorDepth.DEPTH_24_BIT
+                if self.color and supports_truecolor()
+                else None
+            ),
         )
         self._running = True
         result_holder: list[int] = [0]
@@ -656,6 +713,7 @@ class InteractivePresentation:
                 self.state.mode,
                 self.state.online,
                 self._terminal_width,
+                self._theme_id,
                 self.unicode,
                 self.state.density,
                 self._context_label,
@@ -681,6 +739,7 @@ class InteractivePresentation:
                 self.state.mode,
                 self.state.online,
                 self._terminal_width,
+                self._theme_id,
                 self.unicode,
                 self.state.density,
                 self._context_label,
@@ -729,6 +788,8 @@ class InteractivePresentation:
         """Main surface as prompt_toolkit FormattedText fragments (semantic color)."""
         t0 = time.perf_counter()
         with self._lock:
+            # Inside the lock: this can drop the width-keyed caches.
+            self._refresh_terminal_width()
             self.metrics.render_passes += 1
             home = is_home_state(self.state)
 
@@ -750,6 +811,7 @@ class InteractivePresentation:
                                 density=self.state.density,
                                 selected=c.cell_id == self.state.selected_cell_id,
                                 show_timestamps=self.state.show_timestamps,
+                                width=self._terminal_width,
                             )
                         )
             elif home:
@@ -770,7 +832,9 @@ class InteractivePresentation:
                 )
                 if committed:
                     frags.extend(committed)
-                live = format_live_fragments(self.state, unicode=self.unicode)
+                live = format_live_fragments(
+                    self.state, unicode=self.unicode, width=self._terminal_width
+                )
                 if self.state.active_cell is not None:
                     self.metrics.active_cell_renders += 1
                 if live:
@@ -787,6 +851,8 @@ class InteractivePresentation:
                 )
             if not frags:
                 frags = list(self._home_fragments())
+            elif not home:
+                frags.append((CURSOR_ANCHOR, ""))
             self.metrics.record_render_ms((time.perf_counter() - t0) * 1000.0)
             return frags
 

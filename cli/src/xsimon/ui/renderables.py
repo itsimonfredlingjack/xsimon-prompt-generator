@@ -7,10 +7,11 @@ import re
 import time
 from typing import Any
 
-from xsimon.ui.cells import RENDERER_VERSION, Cell
+from xsimon.ui.cells import RENDERER_VERSION, Cell, CellKind
 from xsimon.ui.state import ItemKind, ScrollItem, UIState
 from xsimon.ui.symbols import get_symbols
 from xsimon.ui.syntax import highlight_diff_lines
+from xsimon.ui.wrap import wrap_prose
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\].*?\x07|\x1b[PX^_].*?\x1b\\")
 
@@ -62,6 +63,11 @@ def status_line(state: UIState, *, unicode: bool = True) -> str:
 
     parts = [f"{mark} {st.value}"]
     meta = state.status_meta
+    # Turn telemetry moved off the transcript and onto the status line; plain
+    # mode reports it here so `-p` runs keep the timing (on stderr, so stdout
+    # stays pipeable).
+    if meta.get("turn"):
+        parts.append(str(meta["turn"]))
     if meta.get("round") is not None:
         mx = meta.get("max_rounds")
         if mx is not None:
@@ -108,9 +114,42 @@ def _ts(cell: Cell, *, show: bool) -> str:
 StyleFrag = tuple[str, str]
 
 
+# Styles a renderer uses to pad a band out to a rectangle. The padding is
+# load-bearing while styles exist and pure trailing whitespace once they are gone.
+_BAND_STYLES = frozenset(
+    {"class:code.surface", "class:diff.added", "class:diff.removed"}
+)
+
+
 def fragments_to_text(fragments: list[StyleFrag]) -> str:
-    """Join fragment text (styles ignored) — parity with plain renderers."""
-    return "".join(text for _style, text in fragments)
+    """Join fragment text (styles ignored) — parity with plain renderers.
+
+    Band padding is what makes a diff row or code surface a rectangle rather
+    than a ragged tint, so it cannot be dropped where it is produced. Flattened,
+    it is nothing but trailing whitespace. It is stripped here — but only from
+    lines that actually end in a band. A blanket rstrip would also eat a grep
+    receipt's trailing spaces, which are matched file content and must survive
+    verbatim.
+    """
+    rows: list[str] = []
+    parts: list[str] = []
+    last_style = ""
+
+    def flush() -> None:
+        joined = "".join(parts)
+        rows.append(joined.rstrip(" ") if last_style in _BAND_STYLES else joined)
+
+    for style, text in fragments:
+        chunks = text.split("\n")
+        for i, chunk in enumerate(chunks):
+            if i:
+                flush()
+                parts, last_style = [], ""
+            if chunk:
+                parts.append(chunk)
+                last_style = style
+    flush()
+    return "\n".join(rows)
 
 
 def _frag_lines(parts: list[tuple[str, str]]) -> list[StyleFrag]:
@@ -134,11 +173,14 @@ def format_cell_fragments(
     finalize_syntax: bool = True,
     color: bool = True,  # reserved; styles applied by prompt_toolkit theme
     show_timestamps: bool = True,
+    width: int = 0,
 ) -> list[StyleFrag]:
     """Render one cell as semantic style fragments (no stored ANSI).
 
     Style class names match ``ThemeTokens.to_style_dict`` keys with ``class:``
     prefix. Plain text via :func:`fragments_to_text` matches :func:`format_cell`.
+
+    *width* > 0 word-wraps prose to that column; 0 leaves wrapping to the caller.
     """
     from xsimon.ui.cell_renderers import render_cell_fragments
 
@@ -150,6 +192,7 @@ def format_cell_fragments(
         finalize_syntax=finalize_syntax,
         color=color,
         show_timestamps=show_timestamps,
+        width=width,
     )
 
 
@@ -162,6 +205,7 @@ def format_cell(
     finalize_syntax: bool = True,
     color: bool = True,
     show_timestamps: bool = True,
+    width: int = 0,
 ) -> str:
     """Render one cell to plain text (presentation only)."""
     return fragments_to_text(
@@ -173,6 +217,7 @@ def format_cell(
             finalize_syntax=finalize_syntax,
             color=color,
             show_timestamps=show_timestamps,
+            width=width,
         )
     )
 
@@ -217,16 +262,24 @@ def format_scroll_item(item: ScrollItem, *, unicode: bool = True) -> str:
 
 
 def format_live_fragments(
-    state: UIState, *, unicode: bool = True
+    state: UIState, *, unicode: bool = True, width: int = 0
 ) -> list[StyleFrag] | None:
     if state.active_cell is not None:
-        return format_cell_fragments(
+        frags = format_cell_fragments(
             state.active_cell,
             unicode=unicode,
             density=state.density,
             finalize_syntax=False,
             show_timestamps=state.show_timestamps,
+            width=width,
         )
+        if not is_turn_cell(state.active_cell):
+            # Same indent the cell will get once committed — otherwise a running
+            # command jumps two columns to the right the moment it finishes.
+            from xsimon.ui.cell_renderers import indent_fragments
+
+            frags = indent_fragments(frags, TURN_WORK_INDENT)
+        return frags
     live = state.live
     if live is None:
         return None
@@ -238,6 +291,8 @@ def format_live_fragments(
         body = live.body
         if len(body) > 4000:
             body = body[:2000] + "\n…\n" + body[-1500:]
+        if live.kind == "assistant":
+            body = wrap_prose(body, width)
         for bl in body.splitlines() or [""]:
             lines.append(("class:text.primary", bl))
     if live.stdout:
@@ -264,6 +319,23 @@ def format_live(state: UIState, *, unicode: bool = True) -> str | None:
     return fragments_to_text(frags)
 
 
+# Turn grouping. A transcript is a sequence of exchanges, not a flat list of
+# events: the work a turn performed belongs *under* the turn, not beside it.
+# Speaker cells hold the left margin and everything a turn caused is indented one
+# step and packed tight, so an exchange reads as one block rather than as six
+# equal siblings. That indent is the entire hierarchy — no rails and no boxes,
+# consistent with the soft-weight rule for user and assistant cells.
+_TURN_KINDS = frozenset(
+    {CellKind.USER_TASK, CellKind.ASSISTANT_RESPONSE, CellKind.SYSTEM_NOTICE}
+)
+TURN_WORK_INDENT = "  "
+
+
+def is_turn_cell(cell: Cell) -> bool:
+    """True for cells that speak, false for the work a turn produced."""
+    return cell.kind in _TURN_KINDS
+
+
 def format_committed_history_fragments(
     state: UIState,
     *,
@@ -279,6 +351,7 @@ def format_committed_history_fragments(
 
     out: list[StyleFrag] = []
     rc: RenderCache | None = cache if isinstance(cache, RenderCache) else None
+    prev_was_work = False
     for cell in state.committed_cells:
         selected = state.selected_cell_id == cell.cell_id
         key = CacheKey(
@@ -300,6 +373,7 @@ def format_committed_history_fragments(
                     metrics.committed_cache_hits += 1
             elif metrics is not None:
                 metrics.committed_cache_misses += 1
+        work = not is_turn_cell(cell)
         if frags is None:
             frags = format_cell_fragments(
                 cell,
@@ -308,12 +382,21 @@ def format_committed_history_fragments(
                 selected=selected,
                 finalize_syntax=True,
                 show_timestamps=state.show_timestamps,
+                width=width,
             )
+            if work:
+                # Baked in before caching: a cell's turn role is fixed, so the
+                # indent is as cacheable as the fragments themselves.
+                from xsimon.ui.cell_renderers import indent_fragments
+
+                frags = indent_fragments(frags, TURN_WORK_INDENT)
             if rc is not None and not selected:
                 rc.put(key, frags)
         if out:
-            out.append(("", "\n\n"))
+            # Work cells cluster; a cell that speaks gets air before it.
+            out.append(("", "\n" if work and prev_was_work else "\n\n"))
         out.extend(frags)
+        prev_was_work = work
     return out
 
 

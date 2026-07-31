@@ -703,8 +703,12 @@ def test_command_outcomes_are_human_and_not_double_exit():
     from xsimon.ui.renderables import format_cell
     from xsimon.ui.state import append_command_stream
 
+    # Every outcome is stated in human words rather than a raw event kind — but
+    # success states it with the ✓ mark plus the exit code. Spelling out
+    # "completed" beside those would be the third statement of one fact, so the
+    # needle here is the mark, not the word.
     cases = [
-        ("command.completed", {"argv": ["true"], "exit_code": 0}, "completed", "exit 0"),
+        ("command.completed", {"argv": ["true"], "exit_code": 0}, "✓", "exit 0"),
         ("command.failed", {"argv": ["false"], "exit_code": 1}, "failed", "exit 1"),
         ("command.timed_out", {"argv": ["sleep", "9"]}, "timed out", None),
         ("command.cancelled", {"argv": ["sleep", "9"]}, "cancelled", None),

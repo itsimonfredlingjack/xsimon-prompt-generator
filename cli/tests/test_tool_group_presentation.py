@@ -35,14 +35,15 @@ def test_successful_multi_tool_is_quiet_count_header():
     assert "tool timeline" not in text
     assert " ok " not in f" {text} "
     lines = text.splitlines()
-    assert "├─ list_files  ." in lines or any(
-        ln.startswith("├─ list_files") and "." in ln for ln in lines
-    )
+    assert any(ln.startswith("▎ list_files") and "." in ln for ln in lines)
     assert any("read_file" in ln and "README.md" in ln for ln in lines)
-    assert any(ln.startswith("╰─ grep") and "theme" in ln for ln in lines)
-    # Exactly one terminal rail
-    assert sum(1 for ln in lines if ln.startswith("╰─")) == 1
-    assert sum(1 for ln in lines if ln.startswith("├─")) == 2
+    assert any(ln.startswith("▎ grep") and "theme" in ln for ln in lines)
+    # One containment glyph on every step row. The tree connectors implied a
+    # parent/child hierarchy and a "last child" the transcript does not have,
+    # and made this block read as a different kind of thing from the code
+    # block it sits under.
+    assert sum(1 for ln in lines if ln.startswith("▎")) == 3
+    assert "├─" not in text and "╰─" not in text
 
 
 def test_successful_no_redundant_ok_or_count_summary():
@@ -61,11 +62,9 @@ def test_summary_shown_when_informative():
     cell = _multi(summary="found config entry points")
     text = format_cell(cell, unicode=True, density="comfortable")
     assert "found config entry points" in text
-    assert text.splitlines()[-1].startswith("╰─")
-    # Last step is mid-rail because summary owns the end
-    body = text.splitlines()[1:-1]
-    assert any(ln.startswith("├─") for ln in body)
-    assert not any(ln.startswith("╰─") for ln in body)
+    # The footer is contained like every other row, not a tree terminator.
+    assert text.splitlines()[-1].startswith("▎ found config entry points")
+    assert "├─" not in text and "╰─" not in text
 
 
 def test_active_multi_tool_keeps_running_status():
@@ -121,7 +120,10 @@ def test_cancelled_and_stale_headers():
     assert ct.splitlines()[0].startswith(get_symbols(unicode=True).failed)
     assert "cancel" in ct
 
-    stale = _multi(status=CellStatus.STALE, steps=[{"tool": "grep", "label": "grep · x", "status": "stale"}])
+    stale = _multi(
+        status=CellStatus.STALE,
+        steps=[{"tool": "grep", "label": "grep · x", "status": "stale"}],
+    )
     st = format_cell(stale, unicode=True)
     assert "stale" in st.splitlines()[0]
 
@@ -141,10 +143,9 @@ def test_ascii_variant():
     text = format_cell(cell, unicode=False, density="comfortable")
     sym = get_symbols(unicode=False)
     assert text.splitlines()[0] == f"{sym.verified} 3 tools · Exploring"
-    assert "|-" in text or any(ln.startswith(sym.step) for ln in text.splitlines())
-    assert "`-" in text or any(ln.startswith(sym.rail_end) for ln in text.splitlines())
-    assert "├─" not in text
-    assert "╰─" not in text
+    assert all(ln.startswith(f"{sym.block_rail} ") for ln in text.splitlines()[1:])
+    assert "├─" not in text and "╰─" not in text
+    assert "|-" not in text and "`-" not in text
     assert not any(w == "ok" for w in text.split())
 
 

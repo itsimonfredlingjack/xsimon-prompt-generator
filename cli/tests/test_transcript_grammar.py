@@ -139,10 +139,14 @@ def test_streaming_hides_incomplete_fence():
     # no dangling fence markers in incomplete block
     assert out.count("```") == 0
     assert "def f()" in out
-    # closed fence remains
+    # Closed fences drop their markers too: streaming and the finalized render
+    # must agree, otherwise the glyphs appear mid-stream and vanish on finalize,
+    # reflowing the visible region.
     closed = "```python\nx=1\n```\n"
     assert not incomplete_fence_open(closed)
-    assert "```" in render_assistant_streaming(closed)
+    streamed = render_assistant_streaming(closed)
+    assert "```" not in streamed
+    assert "x=1" in streamed
 
 
 def test_streaming_no_highlight_jitter_prefix():

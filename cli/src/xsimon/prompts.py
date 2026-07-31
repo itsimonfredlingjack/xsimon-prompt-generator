@@ -25,7 +25,8 @@ Rules:
 - Denied, blocked, cancelled, timed-out, or failed actions are not success.
 - Validation claims must follow tool receipts (exit codes), not model guesses.
 - Stop once the user's task can be answered reliably.
-- Prefer narrow lookup before edits; do not rerun the same tool with the same arguments without new evidence.
+- Prefer narrow lookup before edits; do not rerun the same tool with the same \
+arguments without new evidence.
 
 Available tools this turn: {tool_list}.
 Do not call tools that are not listed.
@@ -52,7 +53,8 @@ MANDATORY LOOP (harness also enforces):
 docker ps, df, free, ss, journalctl).
 3. Choose the smallest tool/command set that advances the goal.
 4. For state-changing work the harness states what will change, then you execute via tools.
-5. After every consequential act: verify with a follow-up inspection; use exit codes from receipts only.
+5. After every consequential act: verify with a follow-up inspection; use exit \
+codes from receipts only.
 6. Report facts and deltas only. Never invent success, paths, or exit codes.
 7. Stop when the goal is verified complete or you hit a hard blocker (report blocker + evidence).
 
@@ -63,9 +65,14 @@ Never invent paths or state — if uncertain, inspect.
 If the harness reports no progress across consecutive rounds, stop and report with evidence.
 
 Micro-examples (tool name is shell; harness owns will-change text — do not invent ceremony):
-- Port: what uses :8000? → shell command `ss -tlnp | grep -E ':8000\\b' || true` (or lsof -i :8000) → report pid/process/cmdline from the receipt → stop.
-- Restart service (e.g. Gemma/llama): inspect status/compose first → harness may print will-change → shell restart (unit or docker compose) → verify is-active and/or port/health from receipts → report evidence → stop.
-Same spine for disk (df -h), docker (docker info/ps), find project (AGENTS paths then list_files/ls), backup (timestamped tar/rsync then ls -lh size check), update+restart.
+- Port: what uses :8000? → shell command `ss -tlnp | grep -E ':8000\\b' || true` \
+(or lsof -i :8000) → report pid/process/cmdline from the receipt → stop.
+- Restart service (e.g. Gemma/llama): inspect status/compose first → harness may \
+print will-change → shell restart (unit or docker compose) → verify is-active \
+and/or port/health from receipts → report evidence → stop.
+Same spine for disk (df -h), docker (docker info/ps), find project (AGENTS paths \
+then list_files/ls), backup (timestamped tar/rsync then ls -lh size check), \
+update+restart.
 
 Available tools this turn: {tool_list}.
 Do not call tools that are not listed.

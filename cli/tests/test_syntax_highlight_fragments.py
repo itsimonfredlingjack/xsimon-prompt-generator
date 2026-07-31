@@ -17,7 +17,6 @@ from xsimon.ui.renderables import format_cell, format_cell_fragments, fragments_
 from xsimon.ui.syntax import has_pygments, highlight_code_fragments
 from xsimon.ui.theme import resolve_theme
 
-
 CODE_BODY = (
     "Here is a helper:\n"
     "```python\n"
@@ -174,8 +173,8 @@ def test_theme_maps_code_token_classes():
 
 def test_mono_fallback_without_pygments_styles_is_plain_safe(monkeypatch):
     """When pygments is unavailable, fragments stay style-empty but text-complete."""
-    import xsimon.ui.syntax as syntax
     import xsimon.ui.cell_renderers as cr
+    import xsimon.ui.syntax as syntax
 
     monkeypatch.setattr(syntax, "has_pygments", lambda: False)
     # cell_renderers imported finalize helpers at module level — patch both

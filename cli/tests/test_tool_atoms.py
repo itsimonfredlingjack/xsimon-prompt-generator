@@ -79,8 +79,16 @@ def test_collapse_preserves_atoms_not_stdout():
         {"role": "system", "content": "sys"},
         {"role": "tool", "content": long_ok, "tool_call_id": "1"},
         {"role": "tool", "content": fail, "tool_call_id": "2"},
-        {"role": "tool", "content": json.dumps({"exit_code": 0, "stdout": "short"}), "tool_call_id": "3"},
-        {"role": "tool", "content": json.dumps({"exit_code": 0, "stdout": "also short"}), "tool_call_id": "4"},
+        {
+            "role": "tool",
+            "content": json.dumps({"exit_code": 0, "stdout": "short"}),
+            "tool_call_id": "3",
+        },
+        {
+            "role": "tool",
+            "content": json.dumps({"exit_code": 0, "stdout": "also short"}),
+            "tool_call_id": "4",
+        },
     ]
     out, n = collapse_old_tool_messages(messages, keep_recent=2, max_chars=200)
     assert n >= 1
@@ -246,10 +254,7 @@ def test_summary_prefers_paths_errors_commands():
 
 def test_capsule_shrink_keeps_unresolved_and_changed_paths():
     # Build a capsule that must shrink; unresolved + changed should survive longer
-    long_reads = [f"read_{i}.py" for i in range(40)]
     changed = [{"path": f"changed_{i}.py", "operation": "edit"} for i in range(20)]
-    unres = [f"error_{i}" for i in range(15)]
-    decisions = [f"decided {i} " + ("x" * 80) for i in range(20)]
     cap = build_state_capsule(
         objective="keep errors",
         constraints=["never wipe disk"],

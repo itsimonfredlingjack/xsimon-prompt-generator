@@ -340,6 +340,13 @@ def format_shell_footer(
         left = "Ctrl+C cancel · Ctrl+X actions · Ctrl+T transcript"
 
     parts: list[str] = []
+    meta = state.status_meta
+    # Last turn's telemetry, shown only while idle — `set_status` drops it the
+    # moment the next turn begins, so it can never describe the wrong turn.
+    turn = str(meta.get("turn") or "") if not home else ""
+    if turn:
+        parts.append(turn)
+
     st = state.status.value
     if state.status.name != "IDLE" or not home:
         if home:
@@ -349,8 +356,9 @@ def format_shell_footer(
     else:
         parts.append("idle")
 
-    meta = state.status_meta
-    if meta.get("round") is not None:
+    # `round n/m` is live progress and `turn` is its finished summary — the same
+    # fact at two different times, so they never both earn the width.
+    if not turn and meta.get("round") is not None:
         mx = meta.get("max_rounds")
         if mx is not None:
             parts.append(f"round {meta['round']}/{mx}")
