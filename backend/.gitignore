@@ -1,0 +1,7 @@
+.env
+.env.local
+node_modules/
+.deno/
+*.db
+*.db-wal
+*.db-shm

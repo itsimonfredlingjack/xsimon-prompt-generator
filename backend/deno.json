@@ -1,0 +1,15 @@
+{
+  "tasks": {
+    "start": "deno run -A --node-modules-dir=auto --env-file=.env.local src/server.ts",
+    "dev": "deno run -A --node-modules-dir=auto --watch --env-file=.env.local src/server.ts",
+    "test": "deno test -A --node-modules-dir=auto tests/",
+    "migrate": "deno run -A src/migrate-cli.ts"
+  },
+  "imports": {
+    "@std/assert": "jsr:@std/assert@1"
+  },
+  "compilerOptions": {
+    "lib": ["deno.window", "deno.unstable"],
+    "strict": true
+  }
+}

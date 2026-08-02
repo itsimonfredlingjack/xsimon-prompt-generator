@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { supabase } from "@/integrations/supabase/client";
+import { api } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 import { AppLayout } from "@/components/AppLayout";
 import { Button } from "@/components/ui/button";
@@ -10,8 +10,8 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
 import { ArrowLeft, Loader2 } from "lucide-react";
-import { Constants } from "@/integrations/supabase/types";
-import type { Enums } from "@/integrations/supabase/types";
+import { Constants } from "@/lib/types";
+import type { Enums } from "@/lib/types";
 
 export default function BugCreate() {
   const { user } = useAuth();
@@ -41,9 +41,7 @@ export default function BugCreate() {
     }
     setSubmitting(true);
     try {
-      const { data, error } = await supabase
-        .from("bugs").insert({ ...trimmed, reporter_id: user.id }).select("tracking_id").single();
-      if (error) throw error;
+      const data = await api.post<any>("bugs", { ...trimmed, reporter_id: user.id });
       toast({ title: "Bug reported!", description: `Tracking ID: ${data.tracking_id}` });
       navigate("/");
     } catch (error: any) {

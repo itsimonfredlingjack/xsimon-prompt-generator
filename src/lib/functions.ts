@@ -1,7 +1,9 @@
+import { authHeaders } from "@/lib/device-token";
+import { apiBaseUrl } from "@/lib/api";
+
 export function functionsUrl(path: string): string {
   const base =
-    import.meta.env.VITE_FUNCTIONS_URL ??
-    `${import.meta.env.VITE_SUPABASE_URL}/functions/v1`;
+    import.meta.env.VITE_FUNCTIONS_URL ?? `${apiBaseUrl()}/functions/v1`;
   return `${base.replace(/\/$/, "")}/${path.replace(/^\//, "")}`;
 }
 
@@ -12,16 +14,29 @@ export async function invokeFunction(
     headers?: Record<string, string>;
   } = {},
 ): Promise<{ data: unknown; error: Error | null }> {
-  const anon = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string;
-  const res = await fetch(functionsUrl(name), {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      apikey: anon,
-      ...opts.headers,
-    },
-    body: opts.body != null ? JSON.stringify(opts.body) : undefined,
+  const headers = await authHeaders({
+    "Content-Type": "application/json",
+    ...opts.headers,
   });
+  let res: Response;
+  try {
+    res = await fetch(functionsUrl(name), {
+      method: "POST",
+      headers,
+      body: opts.body != null ? JSON.stringify(opts.body) : undefined,
+    });
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (/failed to fetch|networkerror|load failed|connection refused/i.test(msg)) {
+      return {
+        data: null,
+        error: new Error(
+          "Cannot reach the local backend. Is the SSH tunnel up and is the Ubuntu backend running?",
+        ),
+      };
+    }
+    return { data: null, error: e instanceof Error ? e : new Error(msg) };
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const msg =

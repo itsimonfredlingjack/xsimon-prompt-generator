@@ -1,98 +1,94 @@
-import React, { createContext, useContext, useEffect, useState } from "react";
-import { User, Session } from "@supabase/supabase-js";
-import { supabase } from "@/integrations/supabase/client";
-import type { Tables } from "@/integrations/supabase/types";
-import { isDesktop } from "@/lib/platform";
-
-type Profile = Tables<"profiles">;
+import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { api, type LocalProfile, type LocalUser } from "@/lib/api";
+import { clearDeviceTokenCache, getDeviceToken } from "@/lib/device-token";
 
 interface AuthContextType {
-  user: User | null;
-  session: Session | null;
-  profile: Profile | null;
+  user: LocalUser | null;
+  session: { access_token: string } | null;
+  profile: LocalProfile | null;
   loading: boolean;
-  signUp: (email: string, password: string, fullName: string) => Promise<void>;
-  signIn: (email: string, password: string) => Promise<void>;
+  backendError: string | null;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
+  refreshAuth: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [user, setUser] = useState<User | null>(null);
-  const [session, setSession] = useState<Session | null>(null);
-  const [profile, setProfile] = useState<Profile | null>(null);
+  const [user, setUser] = useState<LocalUser | null>(null);
+  const [session, setSession] = useState<{ access_token: string } | null>(null);
+  const [profile, setProfile] = useState<LocalProfile | null>(null);
   const [loading, setLoading] = useState(true);
+  const [backendError, setBackendError] = useState<string | null>(null);
 
-  const fetchProfile = async (userId: string) => {
-    const { data } = await supabase
-      .from("profiles")
-      .select("*")
-      .eq("user_id", userId)
-      .single();
-    setProfile(data);
-  };
-
-  useEffect(() => {
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      async (_event, session) => {
-        setSession(session);
-        setUser(session?.user ?? null);
-        if (session?.user) {
-          setTimeout(() => fetchProfile(session.user.id), 0);
-        } else {
-          setProfile(null);
-        }
-        setLoading(false);
+  const refreshAuth = useCallback(async () => {
+    setLoading(true);
+    setBackendError(null);
+    try {
+      const token = await getDeviceToken();
+      if (!token) {
+        setUser(null);
+        setSession(null);
+        setProfile(null);
+        setBackendError(
+          "Device credential not found. Place the shared token at ~/.config/xsimon-agent/device-token (mode 600).",
+        );
+        return;
       }
-    );
-
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setSession(session);
-      setUser(session?.user ?? null);
-      if (session?.user) {
-        fetchProfile(session.user.id);
-      }
+      setSession({ access_token: token });
+      const me = await api.me();
+      setUser(me.user);
+      setProfile(me.profile);
+    } catch (e) {
+      setUser(null);
+      setSession(null);
+      setProfile(null);
+      setBackendError(
+        e instanceof Error
+          ? e.message
+          : "Cannot reach the local backend. Check the SSH tunnel and Ubuntu service.",
+      );
+    } finally {
       setLoading(false);
-    });
-
-    return () => subscription.unsubscribe();
+    }
   }, []);
 
-  const signUp = async (email: string, password: string, fullName: string) => {
-    const { error } = await supabase.auth.signUp({
-      email,
-      password,
-      options: {
-        data: { full_name: fullName },
-        // On desktop, window.location.origin is http://tauri.localhost (not a
-        // routable URL), so prefer a configured public site URL. If none is set,
-        // omit emailRedirectTo and let Supabase fall back to the dashboard Site URL.
-        emailRedirectTo:
-          import.meta.env.VITE_PUBLIC_SITE_URL ||
-          (isDesktop() ? undefined : window.location.origin),
-      },
-    });
-    if (error) throw error;
-  };
+  useEffect(() => {
+    void refreshAuth();
+  }, [refreshAuth]);
 
-  const signIn = async (email: string, password: string) => {
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
-    if (error) throw error;
+  const refreshProfile = async () => {
+    try {
+      const me = await api.me();
+      setProfile(me.profile);
+      setUser(me.user);
+    } catch {
+      /* ignore */
+    }
   };
 
   const signOut = async () => {
-    const { error } = await supabase.auth.signOut();
-    if (error) throw error;
-  };
-
-  const refreshProfile = async () => {
-    if (user) await fetchProfile(user.id);
+    clearDeviceTokenCache();
+    setUser(null);
+    setSession(null);
+    setProfile(null);
+    setBackendError("Signed out of this session. Restart the app to re-read the device credential.");
   };
 
   return (
-    <AuthContext.Provider value={{ user, session, profile, loading, signUp, signIn, signOut, refreshProfile }}>
+    <AuthContext.Provider
+      value={{
+        user,
+        session,
+        profile,
+        loading,
+        backendError,
+        signOut,
+        refreshProfile,
+        refreshAuth,
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );

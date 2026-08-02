@@ -9,7 +9,7 @@ import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import { useAuth } from "@/contexts/AuthContext";
-import { supabase } from "@/integrations/supabase/client";
+import { api } from "@/lib/api";
 import { toast } from "@/hooks/use-toast";
 import {
   User, Building2, Users, Bell, Settings as SettingsIcon,
@@ -51,15 +51,25 @@ function ProfileTab() {
     }
 
     setUploadingAvatar(true);
-    const filePath = `${user.id}/avatar.${fileExt}`;
-    const { error: uploadError } = await supabase.storage.from("avatars").upload(filePath, file, { upsert: true });
-    if (uploadError) { toast({ title: "Upload failed", description: uploadError.message, variant: "destructive" }); setUploadingAvatar(false); return; }
-    const { data: urlData } = supabase.storage.from("avatars").getPublicUrl(filePath);
-    const avatarUrl = `${urlData.publicUrl}?t=${Date.now()}`;
-    const { error: updateError } = await supabase.from("profiles").update({ avatar_url: avatarUrl }).eq("user_id", user.id);
-    setUploadingAvatar(false);
-    if (updateError) toast({ title: "Error", description: updateError.message, variant: "destructive" });
-    else { toast({ title: "Avatar updated" }); await refreshProfile(); }
+    // Local desktop: no cloud storage — keep a data URL for the session profile.
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        const avatarUrl = String(reader.result || "");
+        await api.put("me/profile", { avatar_url: avatarUrl, full_name: fullName, job_title: jobTitle });
+        toast({ title: "Avatar updated" });
+        await refreshProfile();
+      } catch (e: any) {
+        toast({ title: "Error", description: e?.message, variant: "destructive" });
+      } finally {
+        setUploadingAvatar(false);
+      }
+    };
+    reader.onerror = () => {
+      setUploadingAvatar(false);
+      toast({ title: "Upload failed", variant: "destructive" });
+    };
+    reader.readAsDataURL(file);
   };
 
   useEffect(() => {
@@ -71,19 +81,22 @@ function ProfileTab() {
   const handleSaveProfile = async () => {
     if (!user) return;
     setSaving(true);
-    const { error } = await supabase.from("profiles").update({ full_name: fullName, job_title: jobTitle }).eq("user_id", user.id);
+    try {
+      await api.put("me/profile", { full_name: fullName, job_title: jobTitle });
+      toast({ title: "Profile updated" });
+      await refreshProfile();
+    } catch (e: any) {
+      toast({ title: "Error", description: e?.message, variant: "destructive" });
+    }
     setSaving(false);
-    if (error) toast({ title: "Error", description: error.message, variant: "destructive" });
-    else { toast({ title: "Profile updated" }); await refreshProfile(); }
   };
 
   const handleChangePassword = async () => {
-    if (!newPassword || newPassword.length < 6) { toast({ title: "Error", description: "Password must be at least 6 characters.", variant: "destructive" }); return; }
-    setChangingPassword(true);
-    const { error } = await supabase.auth.updateUser({ password: newPassword });
-    setChangingPassword(false);
-    if (error) toast({ title: "Error", description: error.message, variant: "destructive" });
-    else { toast({ title: "Password updated" }); setNewPassword(""); }
+    toast({
+      title: "Not applicable",
+      description: "This is a local single-user app. Auth is the private device credential on Fedora and Ubuntu.",
+    });
+    setNewPassword("");
   };
 
   return (
@@ -146,21 +159,26 @@ function CompanyTab() {
 
   useEffect(() => {
     if (!user) return;
-    supabase.from("company_settings").select("*").eq("user_id", user.id).maybeSingle().then(({ data }) => {
+    api.get<any>("company_settings", { maybeSingle: true }).then((data) => {
       if (data) { setForm({ company_name: data.company_name || "", company_website: data.company_website || "", industry: data.industry || "", company_size: data.company_size || "", address: data.address || "", phone: data.phone || "" }); setExistingId(data.id); }
       setLoading(false);
-    });
+    }).catch(() => setLoading(false));
   }, [user]);
 
   const handleSave = async () => {
     if (!user) return;
     setSaving(true);
-    if (existingId) {
-      const { error } = await supabase.from("company_settings").update(form).eq("id", existingId);
-      if (error) toast({ title: "Error", description: error.message, variant: "destructive" }); else toast({ title: "Company settings saved" });
-    } else {
-      const { data, error } = await supabase.from("company_settings").insert({ ...form, user_id: user.id }).select().single();
-      if (error) toast({ title: "Error", description: error.message, variant: "destructive" }); else { setExistingId(data.id); toast({ title: "Company settings created" }); }
+    try {
+      if (existingId) {
+        await api.patch(`company_settings/${existingId}`, form);
+        toast({ title: "Company settings saved" });
+      } else {
+        const data = await api.post<any>("company_settings", form);
+        setExistingId(data.id);
+        toast({ title: "Company settings created" });
+      }
+    } catch (e: any) {
+      toast({ title: "Error", description: e?.message, variant: "destructive" });
     }
     setSaving(false);
   };
@@ -201,12 +219,17 @@ function TeamTab() {
   const [sending, setSending] = useState(false);
 
   const fetchData = async () => {
-    const [teamRes, invitationsRes] = await Promise.all([
-      supabase.rpc("get_team_members"),
-      supabase.from("invitations").select("*").eq("status", "pending"),
-    ]);
-    setMembers(teamRes.data || []);
-    setInvitations(invitationsRes.data || []);
+    try {
+      const [profile, invitationsRes] = await Promise.all([
+        api.get<any>("profiles", { maybeSingle: true }),
+        api.get<any[]>("invitations", { "status.eq": "pending" }),
+      ]);
+      setMembers(profile ? [{ ...profile, role: "owner" }] : []);
+      setInvitations(invitationsRes || []);
+    } catch {
+      setMembers([]);
+      setInvitations([]);
+    }
     setLoading(false);
   };
 
@@ -215,16 +238,25 @@ function TeamTab() {
   const handleInvite = async () => {
     if (!user || !inviteEmail) return;
     setSending(true);
-    const { error } = await supabase.from("invitations").insert({ email: inviteEmail, role: inviteRole as any, invited_by: user.id });
+    try {
+      await api.post("invitations", { email: inviteEmail, role: inviteRole, invited_by: user.id });
+      toast({ title: "Invitation recorded", description: `Invited ${inviteEmail}` });
+      setInviteEmail("");
+      fetchData();
+    } catch (e: any) {
+      toast({ title: "Error", description: e?.message, variant: "destructive" });
+    }
     setSending(false);
-    if (error) toast({ title: "Error", description: error.message, variant: "destructive" });
-    else { toast({ title: "Invitation sent", description: `Invited ${inviteEmail}` }); setInviteEmail(""); fetchData(); }
   };
 
   const handleRevoke = async (id: string) => {
-    const { error } = await supabase.from("invitations").delete().eq("id", id);
-    if (error) toast({ title: "Error", description: error.message, variant: "destructive" });
-    else { toast({ title: "Invitation revoked" }); fetchData(); }
+    try {
+      await api.delete(`invitations/${id}`);
+      toast({ title: "Invitation revoked" });
+      fetchData();
+    } catch (e: any) {
+      toast({ title: "Error", description: e?.message, variant: "destructive" });
+    }
   };
 
   if (loading) return <div className="flex justify-center py-12"><Loader2 className="h-4 w-4 animate-spin text-muted-foreground" /></div>;
@@ -303,21 +335,26 @@ function EmailTab() {
 
   useEffect(() => {
     if (!user) return;
-    supabase.from("notification_preferences").select("*").eq("user_id", user.id).maybeSingle().then(({ data }) => {
-      if (data) { setPrefs({ email_on_new_bug: data.email_on_new_bug, email_on_assignment: data.email_on_assignment, email_on_status_change: data.email_on_status_change, email_on_comment: data.email_on_comment, email_on_sla_breach: data.email_on_sla_breach, daily_digest: data.daily_digest }); setExistingId(data.id); }
+    api.get<any>("notification_preferences", { maybeSingle: true }).then((data) => {
+      if (data) { setPrefs({ email_on_new_bug: !!data.email_on_new_bug, email_on_assignment: !!data.email_on_assignment, email_on_status_change: !!data.email_on_status_change, email_on_comment: !!data.email_on_comment, email_on_sla_breach: !!data.email_on_sla_breach, daily_digest: !!data.daily_digest }); setExistingId(data.id); }
       setLoading(false);
-    });
+    }).catch(() => setLoading(false));
   }, [user]);
 
   const handleSave = async () => {
     if (!user) return;
     setSaving(true);
-    if (existingId) {
-      const { error } = await supabase.from("notification_preferences").update(prefs).eq("id", existingId);
-      if (error) toast({ title: "Error", description: error.message, variant: "destructive" }); else toast({ title: "Preferences saved" });
-    } else {
-      const { data, error } = await supabase.from("notification_preferences").insert({ ...prefs, user_id: user.id }).select().single();
-      if (error) toast({ title: "Error", description: error.message, variant: "destructive" }); else { setExistingId(data.id); toast({ title: "Preferences saved" }); }
+    try {
+      if (existingId) {
+        await api.patch(`notification_preferences/${existingId}`, prefs);
+        toast({ title: "Preferences saved" });
+      } else {
+        const data = await api.post<any>("notification_preferences", prefs);
+        setExistingId(data.id);
+        toast({ title: "Preferences saved" });
+      }
+    } catch (e: any) {
+      toast({ title: "Error", description: e?.message, variant: "destructive" });
     }
     setSaving(false);
   };

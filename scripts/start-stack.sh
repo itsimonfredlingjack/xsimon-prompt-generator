@@ -23,7 +23,7 @@ start_functions() {
   cd "${XSIMON}"
   if ss -tln | grep -q ':54321 '; then log "functions :54321 ok"; return; fi
   log "Starting functions :54321"
-  nohup npm run functions:serve >>"${LOG_DIR}/functions.log" 2>&1 &
+  nohup npm run backend:serve >>"${LOG_DIR}/functions.log" 2>&1 &
   sleep 3
 }
 start_vite() {

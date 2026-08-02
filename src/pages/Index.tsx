@@ -1,8 +1,9 @@
 import { useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { Loader2 } from "lucide-react";
-import { supabase } from "@/integrations/supabase/client";
+import { api } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
+import type { ChatThread } from "@/lib/api";
 
 export default function Index() {
   const { user, loading } = useAuth();
@@ -10,27 +11,22 @@ export default function Index() {
 
   useEffect(() => {
     if (loading) return;
-    if (!user) {
-      navigate("/auth", { replace: true });
-      return;
-    }
+    if (!user) return;
     (async () => {
-      const { data: existing } = await supabase
-        .from("chat_threads")
-        .select("id")
-        .order("updated_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      if (existing) {
-        navigate(`/c/${existing.id}`, { replace: true });
-        return;
+      try {
+        const threads = await api.get<ChatThread[]>("chat_threads", {
+          order: "updated_at.desc",
+          limit: 1,
+        });
+        if (threads?.length) {
+          navigate(`/c/${threads[0].id}`, { replace: true });
+          return;
+        }
+        const created = await api.post<ChatThread>("chat_threads", { title: "New chat" });
+        if (created?.id) navigate(`/c/${created.id}`, { replace: true });
+      } catch {
+        /* ProtectedRoute already surfaces backend errors */
       }
-      const { data: created } = await supabase
-        .from("chat_threads")
-        .insert({ user_id: user.id, title: "New chat" })
-        .select("id")
-        .single();
-      if (created) navigate(`/c/${created.id}`, { replace: true });
     })();
   }, [user, loading, navigate]);
 

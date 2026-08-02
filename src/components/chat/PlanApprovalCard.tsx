@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ClipboardList, Check, X } from "lucide-react";
-import { supabase } from "@/integrations/supabase/client";
 import { functionsUrl } from "@/lib/functions";
+import { authHeaders } from "@/lib/device-token";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 
@@ -32,15 +32,13 @@ export function PlanApprovalCard({
     if (busy || done) return;
     setBusy(true);
     try {
-      const { data: { session } } = await supabase.auth.getSession();
       const res = await fetch(
         functionsUrl("plan-decision"),
         {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${session?.access_token ?? ""}`,
-            apikey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
+            ...(await authHeaders()),
           },
           body: JSON.stringify({ planId: payload.planId, decision }),
         },

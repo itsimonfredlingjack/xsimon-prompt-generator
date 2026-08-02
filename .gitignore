@@ -36,3 +36,12 @@ supabase/functions/.env.local
 
 # Supabase CLI cache
 supabase/.temp/
+
+# Local device credential and SQLite (never commit)
+.env
+.env.local
+backend/.env.local
+**/.config/xsimon-agent/
+*.db
+*.db-wal
+*.db-shm

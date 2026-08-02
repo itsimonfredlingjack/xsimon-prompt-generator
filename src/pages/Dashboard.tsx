@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { supabase } from "@/integrations/supabase/client";
+import { api } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 import { AppLayout } from "@/components/AppLayout";
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart";
@@ -9,8 +9,8 @@ import { Input } from "@/components/ui/input";
 import { SeverityBadge } from "@/components/SeverityBadge";
 import { StatusBadge } from "@/components/StatusBadge";
 import { Bug, Plus, Search, LayoutGrid, List, Loader2 } from "lucide-react";
-import type { Tables, Enums } from "@/integrations/supabase/types";
-import { Constants } from "@/integrations/supabase/types";
+import type { Tables, Enums } from "@/lib/types";
+import { Constants } from "@/lib/types";
 import { formatDistanceToNow } from "date-fns";
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, PieChart, Pie, Cell } from "recharts";
 import { NeonPatternDefs } from "@/components/NeonPatternDefs";
@@ -52,16 +52,15 @@ export default function Dashboard() {
 
   useEffect(() => {
     const fetchBugs = async () => {
-      const { data } = await supabase.from("bugs").select("*").order("created_at", { ascending: false });
-      setBugs(data || []);
+      try {
+        const data = await api.get<any[]>("bugs", { order: "created_at.desc" });
+        setBugs(data || []);
+      } catch {
+        setBugs([]);
+      }
       setLoading(false);
     };
     fetchBugs();
-    const channel = supabase
-      .channel("bugs-realtime")
-      .on("postgres_changes", { event: "*", schema: "public", table: "bugs" }, () => fetchBugs())
-      .subscribe();
-    return () => { supabase.removeChannel(channel); };
   }, []);
 
   const filtered = bugs.filter(b =>

@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowLeft, FolderOpen, Plus, Trash2, Play, Loader2 } from "lucide-react";
-import { supabase } from "@/integrations/supabase/client";
+import { api } from "@/lib/api";
+import { authHeaders } from "@/lib/device-token";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
@@ -36,11 +37,12 @@ export default function Watchers() {
 
   const load = async () => {
     setLoading(true);
-    const { data } = await supabase
-      .from("storage_watchers")
-      .select("*")
-      .order("created_at", { ascending: false });
-    setWatchers((data ?? []) as Watcher[]);
+    try {
+      const data = await api.get<Watcher[]>("storage_watchers", { order: "created_at.desc" });
+      setWatchers(data ?? []);
+    } catch {
+      setWatchers([]);
+    }
     setLoading(false);
   };
 
@@ -51,15 +53,15 @@ export default function Watchers() {
       toast({ title: "Bucket and instructions are required", variant: "destructive" });
       return;
     }
-    const { error } = await supabase.from("storage_watchers").insert({
-      user_id: user.id,
-      bucket: form.bucket.trim(),
-      path_prefix: form.path_prefix.trim(),
-      event_types: form.event_types.length ? form.event_types : ["INSERT"],
-      instructions: form.instructions.trim(),
-    });
-    if (error) {
-      toast({ title: "Could not create watcher", description: error.message, variant: "destructive" });
+    try {
+      await api.post("storage_watchers", {
+        bucket: form.bucket.trim(),
+        path_prefix: form.path_prefix.trim(),
+        event_types: form.event_types.length ? form.event_types : ["INSERT"],
+        instructions: form.instructions.trim(),
+      });
+    } catch (e: any) {
+      toast({ title: "Could not create watcher", description: e?.message, variant: "destructive" });
       return;
     }
     setCreating(false);
@@ -70,20 +72,18 @@ export default function Watchers() {
   const toggle = async (w: Watcher) => {
     const next = !w.enabled;
     setWatchers((prev) => prev.map((x) => x.id === w.id ? { ...x, enabled: next } : x));
-    await supabase.from("storage_watchers").update({ enabled: next }).eq("id", w.id);
+    await api.patch(`storage_watchers/${w.id}`, { enabled: next });
   };
 
   const remove = async (id: string) => {
     setWatchers((prev) => prev.filter((x) => x.id !== id));
-    await supabase.from("storage_watchers").delete().eq("id", id);
+    await api.delete(`storage_watchers/${id}`);
   };
 
   const testFire = async (w: Watcher) => {
-    const { data: { session } } = await supabase.auth.getSession();
     const watchHeaders: Record<string, string> = {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${session?.access_token ?? ""}`,
-      apikey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
+      ...(await authHeaders()),
     };
     const watchSecret = import.meta.env.VITE_STORAGE_WATCH_SECRET;
     if (watchSecret) watchHeaders["X-Storage-Watch-Secret"] = watchSecret;

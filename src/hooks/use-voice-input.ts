@@ -8,7 +8,7 @@ const MAX_MS = 60_000;
 export function useVoiceInput(opts: {
   onTranscript: (text: string) => void;
   onError?: (message: string) => void;
-  getAuthHeaders: () => Record<string, string>;
+  getAuthHeaders: () => Record<string, string> | Promise<Record<string, string>>;
 }) {
   const [state, setState] = useState<State>("idle");
   const [elapsedMs, setElapsedMs] = useState(0);
@@ -63,7 +63,7 @@ export function useVoiceInput(opts: {
             functionsUrl("transcribe"),
             {
               method: "POST",
-              headers: opts.getAuthHeaders(),
+              headers: await opts.getAuthHeaders(),
               body: fd,
             },
           );

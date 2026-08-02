@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
-import { supabase } from "@/integrations/supabase/client";
+import { api } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import { SKILLS_CATALOG, type CatalogSkill } from "@/lib/skills-catalog";
@@ -87,35 +87,35 @@ function SkillsPanel() {
 
   const load = async () => {
     setLoading(true);
-    const { data } = await supabase.from("skills").select("*").order("created_at", { ascending: false });
+    const data = await api.get<any[]>("skills", { order: "created_at.desc" });
     setSkills((data as any) ?? []);
     setLoading(false);
   };
   useEffect(() => { if (user) load(); }, [user]);
 
   const toggleEnabled = async (s: Skill, enabled: boolean) => {
-    await supabase.from("skills").update({ enabled }).eq("id", s.id);
+    await api.patch(`skills/${s.id}`, { enabled });
     setSkills((prev) => prev.map((x) => x.id === s.id ? { ...x, enabled } : x));
   };
 
   const remove = async (s: Skill) => {
-    await supabase.from("skills").delete().eq("id", s.id);
+    await api.delete(`skills/${s.id}`);
     setSkills((prev) => prev.filter((x) => x.id !== s.id));
   };
 
   const installCatalog = async (c: CatalogSkill) => {
     if (!user) return;
-    const { error } = await supabase.from("skills").insert({
-      user_id: user.id,
-      name: c.name,
-      description: c.description,
-      system_prompt: c.system_prompt,
-      tags: c.tags,
-      enabled: true,
-      source: `catalog:${c.slug}`,
-    });
-    if (error) {
-      toast({ title: "Install failed", description: error.message, variant: "destructive" });
+    try {
+      await api.post("skills", {
+        name: c.name,
+        description: c.description,
+        system_prompt: c.system_prompt,
+        tags: c.tags,
+        enabled: true,
+        source: `catalog:${c.slug}`,
+      });
+    } catch (e: any) {
+      toast({ title: "Install failed", description: e?.message, variant: "destructive" });
       return;
     }
     toast({ title: `Installed ${c.name}` });
@@ -217,11 +217,15 @@ function SkillEditor({ skill, onClose, onSaved }: { skill: Skill | null; onClose
     setSaving(true);
     const tags = tagsInput.split(",").map((t) => t.trim()).filter(Boolean);
     const payload = { name: name.trim(), description: description.trim(), system_prompt: systemPrompt, tags };
-    const { error } = skill
-      ? await supabase.from("skills").update(payload).eq("id", skill.id)
-      : await supabase.from("skills").insert({ ...payload, user_id: user.id, source: "user" });
+    try {
+      if (skill) await api.patch(`skills/${skill.id}`, payload);
+      else await api.post("skills", { ...payload, source: "user" });
+    } catch (e: any) {
+      setSaving(false);
+      toast({ title: "Save failed", description: e?.message, variant: "destructive" });
+      return;
+    }
     setSaving(false);
-    if (error) { toast({ title: "Save failed", description: error.message, variant: "destructive" }); return; }
     onSaved();
   };
 
@@ -261,30 +265,29 @@ function McpPanel() {
 
   const load = async () => {
     setLoading(true);
-    const { data } = await supabase
-      .from("mcp_servers")
-      .select("id,name,url,enabled,status,status_message,tool_count,tool_names,last_checked_at")
-      .order("created_at", { ascending: false });
-    setServers((data as any) ?? []);
+    try {
+      const data = await api.get<any[]>("mcp_servers", { order: "created_at.desc" });
+      setServers((data as any) ?? []);
+    } catch {
+      setServers([]);
+    }
     setLoading(false);
   };
   useEffect(() => { if (user) load(); }, [user]);
 
   const toggleEnabled = async (s: McpServer, enabled: boolean) => {
-    await supabase.from("mcp_servers").update({ enabled }).eq("id", s.id);
+    await api.patch(`mcp_servers/${s.id}`, { enabled });
     setServers((prev) => prev.map((x) => x.id === s.id ? { ...x, enabled } : x));
   };
 
   const remove = async (s: McpServer) => {
-    await supabase.from("mcp_servers").delete().eq("id", s.id);
+    await api.delete(`mcp_servers/${s.id}`);
     setServers((prev) => prev.filter((x) => x.id !== s.id));
   };
 
   const test = async (s: McpServer) => {
-    const { data: { session } } = await supabase.auth.getSession();
     const { data, error } = await invokeFunction("mcp-test", {
       body: { id: s.id, url: s.url },
-      headers: { Authorization: `Bearer ${session?.access_token ?? ""}` },
     });
     if (error) { toast({ title: "Test failed", description: error.message, variant: "destructive" }); return; }
     const result = data as { ok?: boolean; tool_count?: number; error?: string };
@@ -353,16 +356,19 @@ function McpEditor({ onClose, onSaved }: { onClose: () => void; onSaved: () => v
       return;
     }
     setSaving(true);
-    const { data: inserted, error } = await supabase.from("mcp_servers").insert({
-      user_id: user.id, name: name.trim(), url: url.trim(), bearer_token: token.trim() || null, enabled: true,
-    }).select("id").single();
-    if (error || !inserted) { setSaving(false); toast({ title: "Save failed", description: error?.message, variant: "destructive" }); return; }
+    let inserted: any;
+    try {
+      inserted = await api.post("mcp_servers", {
+        name: name.trim(), url: url.trim(), bearer_token: token.trim() || null, enabled: true,
+      });
+    } catch (e: any) {
+      setSaving(false);
+      toast({ title: "Save failed", description: e?.message, variant: "destructive" });
+      return;
+    }
 
-    // Test immediately
-    const { data: { session } } = await supabase.auth.getSession();
     const { data } = await invokeFunction("mcp-test", {
       body: { id: inserted.id, url: url.trim(), bearer_token: token.trim() || null },
-      headers: { Authorization: `Bearer ${session?.access_token ?? ""}` },
     });
     setSaving(false);
     const result = data as { ok?: boolean; tool_count?: number; error?: string };

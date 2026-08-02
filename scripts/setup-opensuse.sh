@@ -62,9 +62,9 @@ if [[ ! -f .env ]]; then
   echo "[skapad] .env från mall — REDIGERA med dina nycklar"
 fi
 
-if [[ ! -f supabase/functions/.env.local ]]; then
-  cp supabase/functions/.env.example supabase/functions/.env.local
-  echo "[skapad] supabase/functions/.env.local från mall — REDIGERA"
+if [[ ! -f backend/.env.local ]]; then
+  cp backend/.env.example backend/.env.local
+  echo "[skapad] backend/.env.local från mall — REDIGERA"
 fi
 
 # Försök kopiera från monterad Windows-partition
@@ -73,14 +73,14 @@ COPIED=0
 for pattern in "${WIN_MOUNTS[@]}"; do
   for mount in $pattern; do
     WIN_ENV="${mount}/Users/Simon/Projects/xsimon-agent-app/xsimon-agent/.env"
-    WIN_LOCAL="${mount}/Users/Simon/Projects/xsimon-agent-app/xsimon-agent/supabase/functions/.env.local"
+    WIN_LOCAL="${mount}/Users/Simon/Projects/xsimon-agent-app/xsimon-agent/backend/.env.local"
     if [[ -f "${WIN_ENV}" ]]; then
       cp "${WIN_ENV}" .env
       echo "[kopierad] .env från ${WIN_ENV}"
       COPIED=1
     fi
     if [[ -f "${WIN_LOCAL}" ]]; then
-      cp "${WIN_LOCAL}" supabase/functions/.env.local
+      cp "${WIN_LOCAL}" backend/.env.local
       echo "[kopierad] .env.local från ${WIN_LOCAL}"
       COPIED=1
     fi

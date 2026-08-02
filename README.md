@@ -1,83 +1,71 @@
-# xsimon
+# xsimon Agent
 
-A local AI workspace for understanding, editing, and validating software—available as a desktop app and a keyboard-first terminal experience.
+Local single-user desktop agent:
 
-| **Desktop app** | **CLI** |
-|:---|:---|
-| A visual workspace for interacting with xsimon. | A focused terminal agent powered by your local llama.cpp model. |
+**Fedora Tauri app → SSH tunnel → Ubuntu backend (SQLite + Gemma + MCP)**
 
-## What you can do
+No cloud accounts. No Supabase.
 
-Whether you use the desktop app or the CLI, xsimon provides a local-first environment to:
-- Ask questions about a project and inspect files.
-- Prepare focused edits to your codebase.
-- Preview and approve changes before they are applied.
-- Run controlled validation commands safely.
-- Cancel work gracefully.
-- Save and resume sessions without losing context.
+## Architecture
 
-## Quick Start
+| Layer | Role |
+|-------|------|
+| Fedora Tauri | Desktop UI; reads device credential from `~/.config/xsimon-agent/device-token` |
+| SSH tunnel | `ssh -L 127.0.0.1:54321:127.0.0.1:54321 agenntserver` |
+| Ubuntu backend | Deno server on `:54321` — REST `/api/v1/*`, streaming `/functions/v1/*` |
+| SQLite | `~/.local/share/xsimon-agent/xsimon.db` (WAL) |
+| Gemma | llama-server OpenAI-compatible API (e.g. `:8000`) |
+| MCP | Optional toolbelt via `MCP_TOOLBELT_*` env |
 
-### Desktop application
+## Setup
 
-Requires Node.js & npm.
+### 1. Shared device credential
+
+On **one** machine:
 
 ```bash
+node scripts/setup-device-credential.mjs
+```
+
+Copy `~/.config/xsimon-agent/device-token` to the other host (same path, mode `600`).
+
+### 2. Ubuntu backend
+
+```bash
+cd backend
+cp .env.example .env.local
+# edit LM_STUDIO_BASE_URL, LM_STUDIO_MODEL, MCP_*, etc.
+# ensure XSIMON_DEVICE_TOKEN or device-token file is present
+deno task start
+# or from repo root:
+npm run backend:serve
+```
+
+### 3. Fedora desktop
+
+```bash
+# tunnel
+ssh -N -L 127.0.0.1:54321:127.0.0.1:54321 agenntserver
+
+# app
+cp .env.example .env   # VITE_FUNCTIONS_URL / VITE_API_URL → 127.0.0.1:54321
 npm install
-npm run dev
+npm run tauri:dev
 ```
 
-### CLI
+## Scripts
 
-Requires Python 3.12+ and a local `llama.cpp` server.
+| Command | Purpose |
+|---------|---------|
+| `npm run backend:serve` | Start Ubuntu/local Deno backend |
+| `npm run functions:stop` | Stop backend processes |
+| `npm run tauri:dev` | Fedora desktop shell |
+| `npm test` | Frontend unit tests |
+| `cd backend && deno task test` | Backend + migration tests |
 
-```bash
-cd cli
-python3.12 -m venv .venv
-source .venv/bin/activate
-pip install -e .
-xsimon --health
-xsimon
-```
+## Security
 
-See the [CLI README](cli/README.md) for complete installation, configuration, and usage instructions.
-
-## Safety and Local-First Design
-
-xsimon is built with local-first security in mind. The CLI does not make arbitrary edits silently. Instead:
-- Proposed edits and commands are always shown for your approval.
-- Commands use structured arguments rather than an unrestricted shell.
-- Optional Docker sandboxing can isolate approved project commands when available.
-- You remain in control of your codebase at all times.
-
-For detailed guarantees and limitations, read our security documentation:
-- [Security Model](cli/SECURITY.md)
-- [Threat Model](cli/THREAT_MODEL.md)
-
-## Project Structure
-
-```text
-src/         Desktop application frontend
-src-tauri/   Native desktop shell (Tauri)
-cli/         Local agentic CLI (Python)
-supabase/    Backend integration
-```
-
-## Technical Stack
-
-The xsimon repository consists of two main surfaces built with modern, performant technologies:
-
-- **Desktop App**: React, TypeScript, Vite, Tailwind CSS, and Tauri.
-- **CLI**: Python and llama.cpp.
-
-## Documentation
-
-- [CLI README](cli/README.md)
-- [Security](cli/SECURITY.md)
-- [Threat Model](cli/THREAT_MODEL.md)
-- [Changelog](cli/CHANGELOG.md)
-- [Release Checklist](cli/RELEASE_CHECKLIST.md)
-
-## License
-
-MIT.
+- Device credential is **not** in Vite env, source, or the frontend bundle.
+- Tauri reads it at runtime and attaches `Authorization: Bearer …`.
+- Backend rejects unauthenticated requests.
+- Never log the credential.

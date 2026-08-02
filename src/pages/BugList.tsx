@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { supabase } from "@/integrations/supabase/client";
+import { api } from "@/lib/api";
 import { AppLayout } from "@/components/AppLayout";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -8,8 +8,8 @@ import { SeverityBadge } from "@/components/SeverityBadge";
 import { StatusBadge } from "@/components/StatusBadge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Plus, Search, Loader2 } from "lucide-react";
-import type { Tables, Enums } from "@/integrations/supabase/types";
-import { Constants } from "@/integrations/supabase/types";
+import type { Tables, Enums } from "@/lib/types";
+import { Constants } from "@/lib/types";
 import { formatDistanceToNow } from "date-fns";
 
 type BugRow = Tables<"bugs">;
@@ -24,16 +24,15 @@ export default function BugList() {
 
   useEffect(() => {
     const fetchBugs = async () => {
-      const { data } = await supabase.from("bugs").select("*").order("created_at", { ascending: false });
-      setBugs(data || []);
+      try {
+        const data = await api.get<BugRow[]>("bugs", { order: "created_at.desc" });
+        setBugs(data || []);
+      } catch {
+        setBugs([]);
+      }
       setLoading(false);
     };
     fetchBugs();
-    const channel = supabase
-      .channel("buglist-realtime")
-      .on("postgres_changes", { event: "*", schema: "public", table: "bugs" }, () => fetchBugs())
-      .subscribe();
-    return () => { supabase.removeChannel(channel); };
   }, []);
 
   const filtered = bugs.filter(b => {

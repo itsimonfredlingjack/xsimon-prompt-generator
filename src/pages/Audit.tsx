@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { supabase } from "@/integrations/supabase/client";
+import { api } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 import { ShieldAlert, ArrowLeft, Search, ChevronDown, ChevronRight, ExternalLink } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -38,22 +38,21 @@ export default function Audit() {
     if (!user) return;
     (async () => {
       setLoading(true);
-      const { data } = await supabase
-        .from("tool_audit_log")
-        .select("id,thread_id,tool_name,tool_call_id,input,output,severity,reason,status,duration_ms,created_at")
-        .order("created_at", { ascending: false })
-        .limit(500);
-      const list = (data ?? []) as AuditRow[];
-      setRows(list);
-      const threadIds = Array.from(new Set(list.map((r) => r.thread_id)));
-      if (threadIds.length) {
-        const { data: ts } = await supabase
-          .from("chat_threads")
-          .select("id,title")
-          .in("id", threadIds);
-        const map: Record<string, string> = {};
-        (ts ?? []).forEach((t: any) => { map[t.id] = t.title || "Untitled"; });
-        setThreadTitles(map);
+      try {
+        const data = await api.get<AuditRow[]>("tool_audit_log", { order: "created_at.desc", limit: 500 });
+        const list = data ?? [];
+        setRows(list);
+        const threadIds = Array.from(new Set(list.map((r) => r.thread_id)));
+        if (threadIds.length) {
+          const ts = await api.get<Array<{ id: string; title: string }>>("chat_threads", {
+            "id.in": threadIds.join(","),
+          });
+          const map: Record<string, string> = {};
+          (ts ?? []).forEach((t: any) => { map[t.id] = t.title || "Untitled"; });
+          setThreadTitles(map);
+        }
+      } catch {
+        setRows([]);
       }
       setLoading(false);
     })();

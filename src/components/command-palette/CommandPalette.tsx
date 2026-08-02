@@ -9,7 +9,7 @@ import {
   CommandList,
   CommandSeparator,
 } from "@/components/ui/command";
-import { supabase } from "@/integrations/supabase/client";
+import { api } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 import { useCommandPalette } from "@/contexts/CommandPaletteContext";
 import { Plus, Library, MessageSquare, LogOut, Sparkles, Server, Check, ShieldAlert, Brain, FolderOpen, Network, LayoutDashboard, Bug, BarChart3, Settings } from "lucide-react";
@@ -46,13 +46,13 @@ export function CommandPalette() {
     if (!open || !user) return;
     (async () => {
       const [t, s, m] = await Promise.all([
-        supabase.from("chat_threads").select("id,title").order("updated_at", { ascending: false }).limit(8),
-        supabase.from("skills").select("id,name,enabled").order("name"),
-        supabase.from("mcp_servers").select("id,name,enabled").order("name"),
+        api.get<any[]>("chat_threads", { order: "updated_at.desc", limit: 8 }),
+        api.get<any[]>("skills", { order: "name.asc" }),
+        api.get<any[]>("mcp_servers", { order: "name.asc" }),
       ]);
-      setThreads(t.data ?? []);
-      setSkills((s.data ?? []) as Skill[]);
-      setServers((m.data ?? []) as McpServer[]);
+      setThreads(t ?? []);
+      setSkills((s ?? []) as Skill[]);
+      setServers((m ?? []) as McpServer[]);
     })();
   }, [open, user]);
 
@@ -64,32 +64,32 @@ export function CommandPalette() {
   const toggleSkill = async (skill: Skill) => {
     const next = !skill.enabled;
     setSkills((prev) => prev.map((x) => (x.id === skill.id ? { ...x, enabled: next } : x)));
-    const { error } = await supabase.from("skills").update({ enabled: next }).eq("id", skill.id);
-    if (error) {
+    try {
+      await api.patch(`skills/${skill.id}`, { enabled: next });
+    } catch (e: any) {
       setSkills((prev) => prev.map((x) => (x.id === skill.id ? { ...x, enabled: !next } : x)));
-      toast({ title: "Could not update skill", description: error.message, variant: "destructive" });
+      toast({ title: "Could not update skill", description: e?.message, variant: "destructive" });
     }
   };
 
   const toggleServer = async (server: McpServer) => {
     const next = !server.enabled;
     setServers((prev) => prev.map((x) => (x.id === server.id ? { ...x, enabled: next } : x)));
-    const { error } = await supabase.from("mcp_servers").update({ enabled: next }).eq("id", server.id);
-    if (error) {
+    try {
+      await api.patch(`mcp_servers/${server.id}`, { enabled: next });
+    } catch (e: any) {
       setServers((prev) => prev.map((x) => (x.id === server.id ? { ...x, enabled: !next } : x)));
-      toast({ title: "Could not update server", description: error.message, variant: "destructive" });
+      toast({ title: "Could not update server", description: e?.message, variant: "destructive" });
     }
   };
 
   const createNewChat = async () => {
     if (handlers.onNewChat) return handlers.onNewChat();
     if (!user) return;
-    const { data } = await supabase
-      .from("chat_threads")
-      .insert({ user_id: user.id, title: "New chat" })
-      .select("id")
-      .single();
-    if (data) navigate(`/c/${data.id}`);
+    try {
+      const data = await api.post<any>("chat_threads", { title: "New chat" });
+      if (data?.id) navigate(`/c/${data.id}`);
+    } catch { /* ignore */ }
   };
 
   return (

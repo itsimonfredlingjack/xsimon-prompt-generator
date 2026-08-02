@@ -7,7 +7,6 @@ import { AuthProvider } from "@/contexts/AuthContext";
 import { CommandPaletteProvider } from "@/contexts/CommandPaletteContext";
 import { CommandPalette } from "@/components/command-palette/CommandPalette";
 import { ProtectedRoute } from "@/components/ProtectedRoute";
-import Auth from "./pages/Auth";
 import Index from "./pages/Index";
 import Chat from "./pages/Chat";
 import Audit from "./pages/Audit";
@@ -34,7 +33,6 @@ const App = () => (
           <CommandPaletteProvider>
             <CommandPalette />
             <Routes>
-              <Route path="/auth" element={<Auth />} />
               <Route path="/" element={<ProtectedRoute><Index /></ProtectedRoute>} />
               <Route path="/c/:threadId" element={<ProtectedRoute><Chat /></ProtectedRoute>} />
               <Route path="/audit" element={<ProtectedRoute><Audit /></ProtectedRoute>} />

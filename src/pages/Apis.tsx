@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowLeft, Network, Plus, Trash2, Loader2, Key } from "lucide-react";
-import { supabase } from "@/integrations/supabase/client";
+import { api } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
@@ -34,11 +34,16 @@ export default function Apis() {
 
   const load = async () => {
     setLoading(true);
-    const { data } = await (supabase as any)
-      .from("custom_apis_public")
-      .select("*")
-      .order("created_at", { ascending: false });
-    setApis((data ?? []) as ApiRow[]);
+    try {
+      const data = await api.get<any[]>("custom_apis", { order: "created_at.desc" });
+      setApis((data ?? []).map((a) => ({
+        ...a,
+        has_auth: !!(a.auth_header_name && a.auth_header_value),
+        auth_header_value: undefined,
+      })) as ApiRow[]);
+    } catch {
+      setApis([]);
+    }
     setLoading(false);
   };
 
@@ -54,16 +59,16 @@ export default function Apis() {
       toast({ title: "Invalid name", description: "Use letters, numbers, underscores.", variant: "destructive" });
       return;
     }
-    const { error } = await supabase.from("custom_apis").insert({
-      user_id: user.id,
-      name: slug,
-      description: form.description.trim(),
-      base_url: form.base_url.trim().replace(/\/$/, ""),
-      auth_header_name: form.auth_header_name.trim() || null,
-      auth_header_value: form.auth_header_value || null,
-    });
-    if (error) {
-      toast({ title: "Could not save", description: error.message, variant: "destructive" });
+    try {
+      await api.post("custom_apis", {
+        name: slug,
+        description: form.description.trim(),
+        base_url: form.base_url.trim().replace(/\/$/, ""),
+        auth_header_name: form.auth_header_name.trim() || null,
+        auth_header_value: form.auth_header_value || null,
+      });
+    } catch (e: any) {
+      toast({ title: "Could not save", description: e?.message, variant: "destructive" });
       return;
     }
     setCreating(false);
@@ -74,12 +79,12 @@ export default function Apis() {
   const toggle = async (a: ApiRow) => {
     const next = !a.enabled;
     setApis((prev) => prev.map((x) => x.id === a.id ? { ...x, enabled: next } : x));
-    await supabase.from("custom_apis").update({ enabled: next }).eq("id", a.id);
+    await api.patch(`custom_apis/${a.id}`, { enabled: next });
   };
 
   const remove = async (id: string) => {
     setApis((prev) => prev.filter((x) => x.id !== id));
-    await supabase.from("custom_apis").delete().eq("id", id);
+    await api.delete(`custom_apis/${id}`);
   };
 
   return (

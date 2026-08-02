@@ -6,7 +6,8 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArrowUp, Plus, Paperclip, Settings, Share2, Square, Loader2, Wrench, ChevronDown, ChevronRight, Library, Mic, X, ShieldAlert, Brain, FolderOpen, Network, LayoutDashboard } from "lucide-react";
 import { functionsUrl } from "@/lib/functions";
-import { supabase } from "@/integrations/supabase/client";
+import { api, type ChatThread, type ChatMessage } from "@/lib/api";
+import { authHeaders } from "@/lib/device-token";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
@@ -19,7 +20,7 @@ import { DangerApprovalCard, isApprovalPayload } from "@/components/chat/DangerA
 import { PlanApprovalCard, isPlanPayload } from "@/components/chat/PlanApprovalCard";
 import { SubAgentCard, isSubAgentResult } from "@/components/chat/SubAgentCard";
 
-type Thread = { id: string; title: string; updated_at: string };
+type Thread = ChatThread;
 
 const STARTERS = [
   "Refactor the auth middleware to support multi-tenant tokens",
@@ -47,33 +48,22 @@ function formatElapsed(ms: number) {
 export default function Chat() {
   const { threadId } = useParams<{ threadId: string }>();
   const navigate = useNavigate();
-  const { user, signOut, profile } = useAuth();
+  const { user, signOut, profile, session } = useAuth();
   const { toast } = useToast();
 
   const [threads, setThreads] = useState<Thread[]>([]);
   const [initialMessages, setInitialMessages] = useState<UIMessage[] | null>(null);
   const [loadingThread, setLoadingThread] = useState(true);
-  const [accessToken, setAccessToken] = useState<string | null>(null);
   const [libraryOpen, setLibraryOpen] = useState(false);
-
-  // Get access token for edge function auth
-  useEffect(() => {
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setAccessToken(session?.access_token ?? null);
-    });
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_e, s) => {
-      setAccessToken(s?.access_token ?? null);
-    });
-    return () => subscription.unsubscribe();
-  }, []);
 
   // Load thread list
   const loadThreads = async () => {
-    const { data } = await supabase
-      .from("chat_threads")
-      .select("id,title,updated_at")
-      .order("updated_at", { ascending: false });
-    setThreads(data ?? []);
+    try {
+      const data = await api.get<ChatThread[]>("chat_threads", { order: "updated_at.desc" });
+      setThreads(data ?? []);
+    } catch {
+      setThreads([]);
+    }
   };
   useEffect(() => {
     if (user) loadThreads();
@@ -85,31 +75,32 @@ export default function Chat() {
     setLoadingThread(true);
     setInitialMessages(null);
     (async () => {
-      const { data } = await supabase
-        .from("chat_messages")
-        .select("id, role, parts, created_at")
-        .eq("thread_id", threadId)
-        .order("created_at", { ascending: true });
-      const msgs: UIMessage[] = (data ?? []).map((row: any) => ({
-        id: row.id,
-        role: row.role,
-        parts: row.parts ?? [],
-      }));
-      setInitialMessages(msgs);
-      setLoadingThread(false);
+      try {
+        const data = await api.get<ChatMessage[]>("chat_messages", {
+          "thread_id.eq": threadId,
+          order: "created_at.asc",
+        });
+        const msgs: UIMessage[] = (data ?? []).map((row: any) => ({
+          id: row.id,
+          role: row.role,
+          parts: row.parts ?? [],
+        }));
+        setInitialMessages(msgs);
+      } catch {
+        setInitialMessages([]);
+      } finally {
+        setLoadingThread(false);
+      }
     })();
   }, [threadId, user]);
 
   const transport = useMemo(() => {
     return new DefaultChatTransport({
       api: functionsUrl("chat"),
-      headers: () => ({
-        Authorization: `Bearer ${accessToken ?? ""}`,
-        apikey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
-      }),
+      headers: async () => authHeaders(),
       body: { threadId },
     });
-  }, [accessToken, threadId]);
+  }, [session?.access_token, threadId]);
 
   const { messages, sendMessage, status, stop, error } = useChat({
     id: threadId,
@@ -148,10 +139,7 @@ export default function Chat() {
   const voice = useVoiceInput({
     onTranscript: insertTranscript,
     onError: (msg) => toast({ title: "Voice input", description: msg, variant: "destructive" }),
-    getAuthHeaders: () => ({
-      Authorization: `Bearer ${accessToken ?? ""}`,
-      apikey: import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY,
-    }),
+    getAuthHeaders: async () => authHeaders(),
   });
 
   // Esc cancels recording
@@ -182,17 +170,13 @@ export default function Chat() {
 
   const handleNewThread = async () => {
     if (!user) return;
-    const { data, error } = await supabase
-      .from("chat_threads")
-      .insert({ user_id: user.id, title: "New chat" })
-      .select("id")
-      .single();
-    if (error || !data) {
+    try {
+      const data = await api.post<ChatThread>("chat_threads", { title: "New chat" });
+      await loadThreads();
+      navigate(`/c/${data.id}`);
+    } catch {
       toast({ title: "Could not create thread", variant: "destructive" });
-      return;
     }
-    await loadThreads();
-    navigate(`/c/${data.id}`);
   };
 
   // Register command palette handlers
@@ -369,8 +353,8 @@ export default function Chat() {
             <div aria-hidden="true" className="w-5 h-5 rounded-full bg-chat-border flex items-center justify-center text-[9px] font-mono">
               {initials}
             </div>
-            <span className="truncate flex-1 text-left">{profile?.full_name || user?.email}</span>
-            <span className="text-[10px] uppercase tracking-wider">Sign out</span>
+            <span className="truncate flex-1 text-left">{profile?.full_name || user?.email || "Local"}</span>
+            <span className="text-[10px] uppercase tracking-wider">Disconnect</span>
           </button>
         </div>
       </aside>

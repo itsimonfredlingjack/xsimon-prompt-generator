@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowLeft, Brain, Search, Trash2, Save, Loader2 } from "lucide-react";
-import { supabase } from "@/integrations/supabase/client";
+import { api } from "@/lib/api";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
@@ -36,11 +36,12 @@ export default function Memory() {
 
   const load = async () => {
     setLoading(true);
-    const { data } = await supabase
-      .from("agent_memories")
-      .select("id,content,category,created_at,updated_at")
-      .order("created_at", { ascending: false });
-    setMemories((data ?? []) as Memory[]);
+    try {
+      const data = await api.get<Memory[]>("agent_memories", { order: "created_at.desc" });
+      setMemories(data ?? []);
+    } catch {
+      setMemories([]);
+    }
     setLoading(false);
   };
 
@@ -60,10 +61,11 @@ export default function Memory() {
   const remove = async (id: string) => {
     const prev = memories;
     setMemories((m) => m.filter((x) => x.id !== id));
-    const { error } = await supabase.from("agent_memories").delete().eq("id", id);
-    if (error) {
+    try {
+      await api.delete(`agent_memories/${id}`);
+    } catch (e: any) {
       setMemories(prev);
-      toast({ title: "Could not delete", description: error.message, variant: "destructive" });
+      toast({ title: "Could not delete", description: e?.message, variant: "destructive" });
     }
   };
 
@@ -76,12 +78,10 @@ export default function Memory() {
     if (!editingId) return;
     const val = editValue.trim();
     if (!val) return;
-    const { error } = await supabase
-      .from("agent_memories")
-      .update({ content: val })
-      .eq("id", editingId);
-    if (error) {
-      toast({ title: "Could not save", description: error.message, variant: "destructive" });
+    try {
+      await api.patch(`agent_memories/${editingId}`, { content: val });
+    } catch (e: any) {
+      toast({ title: "Could not save", description: e?.message, variant: "destructive" });
       return;
     }
     setMemories((prev) => prev.map((m) => (m.id === editingId ? { ...m, content: val } : m)));
