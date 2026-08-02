@@ -50,8 +50,8 @@ export function DangerApprovalCard({
       const final = decision === "approve" ? "approved" : "denied";
       setDone(final);
       onResolved(final);
-    } catch (e: any) {
-      toast({ title: "Approval failed", description: e?.message ?? String(e), variant: "destructive" });
+    } catch (e: unknown) {
+      toast({ title: "Approval failed", description: (e instanceof Error ? e.message : String(e)) ?? String(e), variant: "destructive" });
     } finally {
       setBusy(false);
     }
@@ -132,5 +132,5 @@ export function DangerApprovalCard({
 }
 
 export function isApprovalPayload(output: unknown): output is ApprovalPayload {
-  return !!output && typeof output === "object" && (output as any).__needsApproval === true;
+  return !!output && typeof output === "object" && (output as unknown).__needsApproval === true;
 }

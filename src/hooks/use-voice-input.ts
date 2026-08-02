@@ -85,7 +85,7 @@ export function useVoiceInput(opts: {
         const el = Date.now() - startedAtRef.current;
         setElapsedMs(el);
         if (el >= MAX_MS) {
-          rec.state === "recording" && rec.stop();
+          if (rec.state === "recording") rec.stop();
         }
       }, 100);
     } catch (err) {

@@ -40,7 +40,7 @@ export default function Analytics() {
   const { getFill } = useNeonCharts();
 
   useEffect(() => {
-    api.get<any[]>("bugs").then((data) => {
+    api.get<unknown[]>("bugs").then((data) => {
       setBugs(data ?? []);
       setLoading(false);
     }).catch(() => setLoading(false));
@@ -215,7 +215,7 @@ export default function Analytics() {
                     <XAxis dataKey="status" tick={{ fontSize: 10 }} stroke="hsl(var(--muted-foreground))" />
                     <YAxis allowDecimals={false} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" />
                     <ChartTooltip content={<ChartTooltipContent />} />
-                    <Bar dataKey="critical" stackId="a" fill={`url(#${neonPatternId(SEVERITY_COLORS.critical)})`} stroke={SEVERITY_COLORS.critical} strokeWidth={1.5} shape={(props: any) => {
+                    <Bar dataKey="critical" stackId="a" fill={`url(#${neonPatternId(SEVERITY_COLORS.critical)})`} stroke={SEVERITY_COLORS.critical} strokeWidth={1.5} shape={(props: unknown) => {
                       const { x, y, width, height, fill, stroke } = props;
                       return (<g><rect x={x} y={y} width={width} height={height} fill={fill} stroke="none" />
                         <line x1={x} y1={y+height} x2={x+width} y2={y+height} stroke={stroke} strokeWidth={1.5} />
@@ -223,7 +223,7 @@ export default function Analytics() {
                         <line x1={x+width} y1={y} x2={x+width} y2={y+height} stroke={stroke} strokeWidth={1.5} />
                         <line x1={x} y1={y} x2={x+width} y2={y} stroke={stroke} strokeWidth={0.5} /></g>);
                     }} />
-                    <Bar dataKey="high" stackId="a" fill={`url(#${neonPatternId(SEVERITY_COLORS.high)})`} stroke={SEVERITY_COLORS.high} strokeWidth={1.5} shape={(props: any) => {
+                    <Bar dataKey="high" stackId="a" fill={`url(#${neonPatternId(SEVERITY_COLORS.high)})`} stroke={SEVERITY_COLORS.high} strokeWidth={1.5} shape={(props: unknown) => {
                       const { x, y, width, height, fill, stroke } = props;
                       return (<g><rect x={x} y={y} width={width} height={height} fill={fill} stroke="none" />
                         <line x1={x} y1={y+height} x2={x+width} y2={y+height} stroke={stroke} strokeWidth={0.5} />
@@ -231,7 +231,7 @@ export default function Analytics() {
                         <line x1={x+width} y1={y} x2={x+width} y2={y+height} stroke={stroke} strokeWidth={1.5} />
                         <line x1={x} y1={y} x2={x+width} y2={y} stroke={stroke} strokeWidth={0.5} /></g>);
                     }} />
-                    <Bar dataKey="medium" stackId="a" fill={`url(#${neonPatternId(SEVERITY_COLORS.medium)})`} stroke={SEVERITY_COLORS.medium} strokeWidth={1.5} shape={(props: any) => {
+                    <Bar dataKey="medium" stackId="a" fill={`url(#${neonPatternId(SEVERITY_COLORS.medium)})`} stroke={SEVERITY_COLORS.medium} strokeWidth={1.5} shape={(props: unknown) => {
                       const { x, y, width, height, fill, stroke } = props;
                       return (<g><rect x={x} y={y} width={width} height={height} fill={fill} stroke="none" />
                         <line x1={x} y1={y+height} x2={x+width} y2={y+height} stroke={stroke} strokeWidth={0.5} />
@@ -239,7 +239,7 @@ export default function Analytics() {
                         <line x1={x+width} y1={y} x2={x+width} y2={y+height} stroke={stroke} strokeWidth={1.5} />
                         <line x1={x} y1={y} x2={x+width} y2={y} stroke={stroke} strokeWidth={0.5} /></g>);
                     }} />
-                    <Bar dataKey="low" stackId="a" fill={`url(#${neonPatternId(SEVERITY_COLORS.low)})`} stroke={SEVERITY_COLORS.low} strokeWidth={1.5} shape={(props: any) => {
+                    <Bar dataKey="low" stackId="a" fill={`url(#${neonPatternId(SEVERITY_COLORS.low)})`} stroke={SEVERITY_COLORS.low} strokeWidth={1.5} shape={(props: unknown) => {
                       const { x, y, width, height, fill, stroke } = props;
                       return (<g><rect x={x} y={y} width={width} height={height} fill={fill} stroke="none" />
                         <line x1={x} y1={y+height} x2={x+width} y2={y+height} stroke={stroke} strokeWidth={0.5} />

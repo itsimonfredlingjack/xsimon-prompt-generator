@@ -59,8 +59,8 @@ function ProfileTab() {
         await api.put("me/profile", { avatar_url: avatarUrl, full_name: fullName, job_title: jobTitle });
         toast({ title: "Avatar updated" });
         await refreshProfile();
-      } catch (e: any) {
-        toast({ title: "Error", description: e?.message, variant: "destructive" });
+      } catch (e: unknown) {
+        toast({ title: "Error", description: (e instanceof Error ? e.message : String(e)), variant: "destructive" });
       } finally {
         setUploadingAvatar(false);
       }
@@ -85,8 +85,8 @@ function ProfileTab() {
       await api.put("me/profile", { full_name: fullName, job_title: jobTitle });
       toast({ title: "Profile updated" });
       await refreshProfile();
-    } catch (e: any) {
-      toast({ title: "Error", description: e?.message, variant: "destructive" });
+    } catch (e: unknown) {
+      toast({ title: "Error", description: (e instanceof Error ? e.message : String(e)), variant: "destructive" });
     }
     setSaving(false);
   };
@@ -159,7 +159,7 @@ function CompanyTab() {
 
   useEffect(() => {
     if (!user) return;
-    api.get<any>("company_settings", { maybeSingle: true }).then((data) => {
+    api.get<Record<string, unknown>>("company_settings", { maybeSingle: true }).then((data) => {
       if (data) { setForm({ company_name: data.company_name || "", company_website: data.company_website || "", industry: data.industry || "", company_size: data.company_size || "", address: data.address || "", phone: data.phone || "" }); setExistingId(data.id); }
       setLoading(false);
     }).catch(() => setLoading(false));
@@ -173,12 +173,12 @@ function CompanyTab() {
         await api.patch(`company_settings/${existingId}`, form);
         toast({ title: "Company settings saved" });
       } else {
-        const data = await api.post<any>("company_settings", form);
+        const data = await api.post<Record<string, unknown>>("company_settings", form);
         setExistingId(data.id);
         toast({ title: "Company settings created" });
       }
-    } catch (e: any) {
-      toast({ title: "Error", description: e?.message, variant: "destructive" });
+    } catch (e: unknown) {
+      toast({ title: "Error", description: (e instanceof Error ? e.message : String(e)), variant: "destructive" });
     }
     setSaving(false);
   };
@@ -211,8 +211,8 @@ function CompanyTab() {
 
 function TeamTab() {
   const { user } = useAuth();
-  const [members, setMembers] = useState<any[]>([]);
-  const [invitations, setInvitations] = useState<any[]>([]);
+  const [members, setMembers] = useState<unknown[]>([]);
+  const [invitations, setInvitations] = useState<unknown[]>([]);
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<string>("user");
   const [loading, setLoading] = useState(true);
@@ -221,8 +221,8 @@ function TeamTab() {
   const fetchData = async () => {
     try {
       const [profile, invitationsRes] = await Promise.all([
-        api.get<any>("profiles", { maybeSingle: true }),
-        api.get<any[]>("invitations", { "status.eq": "pending" }),
+        api.get<Record<string, unknown>>("profiles", { maybeSingle: true }),
+        api.get<unknown[]>("invitations", { "status.eq": "pending" }),
       ]);
       setMembers(profile ? [{ ...profile, role: "owner" }] : []);
       setInvitations(invitationsRes || []);
@@ -243,8 +243,8 @@ function TeamTab() {
       toast({ title: "Invitation recorded", description: `Invited ${inviteEmail}` });
       setInviteEmail("");
       fetchData();
-    } catch (e: any) {
-      toast({ title: "Error", description: e?.message, variant: "destructive" });
+    } catch (e: unknown) {
+      toast({ title: "Error", description: (e instanceof Error ? e.message : String(e)), variant: "destructive" });
     }
     setSending(false);
   };
@@ -254,8 +254,8 @@ function TeamTab() {
       await api.delete(`invitations/${id}`);
       toast({ title: "Invitation revoked" });
       fetchData();
-    } catch (e: any) {
-      toast({ title: "Error", description: e?.message, variant: "destructive" });
+    } catch (e: unknown) {
+      toast({ title: "Error", description: (e instanceof Error ? e.message : String(e)), variant: "destructive" });
     }
   };
 
@@ -281,7 +281,7 @@ function TeamTab() {
         <div className="px-4 md:px-6 py-4">
           <p className="text-[12px] text-muted-foreground font-medium mb-3">Pending Invitations</p>
           <div className="space-y-1">
-            {invitations.map((inv: any) => (
+            {invitations.map((inv: unknown) => (
               <div key={inv.id} className="flex items-center justify-between py-1.5 px-2 rounded hover:bg-muted/30">
                 <div className="flex items-center gap-2">
                   <Mail className="h-3.5 w-3.5 text-muted-foreground" />
@@ -300,7 +300,7 @@ function TeamTab() {
       <div className="px-4 md:px-6 py-4">
         <p className="text-[12px] text-muted-foreground font-medium mb-3">Team Members · {members.length}</p>
         <div className="space-y-1">
-          {members.map((m: any) => (
+          {members.map((m: unknown) => (
             <div key={m.user_id} className="flex items-center justify-between py-1.5 px-2 rounded hover:bg-muted/30">
               <div className="flex items-center gap-2">
                 <Avatar className="h-5 w-5">
@@ -335,7 +335,7 @@ function EmailTab() {
 
   useEffect(() => {
     if (!user) return;
-    api.get<any>("notification_preferences", { maybeSingle: true }).then((data) => {
+    api.get<Record<string, unknown>>("notification_preferences", { maybeSingle: true }).then((data) => {
       if (data) { setPrefs({ email_on_new_bug: !!data.email_on_new_bug, email_on_assignment: !!data.email_on_assignment, email_on_status_change: !!data.email_on_status_change, email_on_comment: !!data.email_on_comment, email_on_sla_breach: !!data.email_on_sla_breach, daily_digest: !!data.daily_digest }); setExistingId(data.id); }
       setLoading(false);
     }).catch(() => setLoading(false));
@@ -349,12 +349,12 @@ function EmailTab() {
         await api.patch(`notification_preferences/${existingId}`, prefs);
         toast({ title: "Preferences saved" });
       } else {
-        const data = await api.post<any>("notification_preferences", prefs);
+        const data = await api.post<Record<string, unknown>>("notification_preferences", prefs);
         setExistingId(data.id);
         toast({ title: "Preferences saved" });
       }
-    } catch (e: any) {
-      toast({ title: "Error", description: e?.message, variant: "destructive" });
+    } catch (e: unknown) {
+      toast({ title: "Error", description: (e instanceof Error ? e.message : String(e)), variant: "destructive" });
     }
     setSaving(false);
   };

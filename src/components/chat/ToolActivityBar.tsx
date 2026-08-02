@@ -31,7 +31,7 @@ export function ToolActivityBar({
     const last = [...messages].reverse().find((m) => m.role === "assistant");
     if (!last) return [];
     const out: RunningTool[] = [];
-    (last.parts || []).forEach((p: any, i: number) => {
+    (last.parts || []).forEach((p: unknown, i: number) => {
       if (typeof p.type !== "string" || !p.type.startsWith("tool-")) return;
       if (!isRunning(p.state)) return;
       const key = `${last.id}:${p.toolCallId ?? i}`;

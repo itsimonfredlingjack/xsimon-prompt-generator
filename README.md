@@ -1,71 +1,88 @@
 # xsimon Agent
 
-Local single-user desktop agent:
+Two surfaces share this repository:
 
-**Fedora Tauri app → SSH tunnel → Ubuntu backend (SQLite + Gemma + MCP)**
+| Surface | Purpose |
+|---------|---------|
+| **Desktop** (this branch’s focus) | Single-user Fedora Tauri app ↔ Ubuntu private backend |
+| **CLI** (`cli/**`) | Separate command-line tooling — see `cli/` for its own docs and layout |
 
-No cloud accounts. No Supabase.
+Do not conflate them: desktop no longer uses Supabase; the CLI is unchanged by the desktop architecture work.
 
-## Architecture
+---
 
-| Layer | Role |
-|-------|------|
-| Fedora Tauri | Desktop UI; reads device credential from `~/.config/xsimon-agent/device-token` |
-| SSH tunnel | `ssh -L 127.0.0.1:54321:127.0.0.1:54321 agenntserver` |
-| Ubuntu backend | Deno server on `:54321` — REST `/api/v1/*`, streaming `/functions/v1/*` |
-| SQLite | `~/.local/share/xsimon-agent/xsimon.db` (WAL) |
-| Gemma | llama-server OpenAI-compatible API (e.g. `:8000`) |
-| MCP | Optional toolbelt via `MCP_TOOLBELT_*` env |
+## Desktop architecture
 
-## Setup
+```
+Fedora Tauri (webview + Rust shell)
+  │  short-lived session token only (never the device credential)
+  ▼
+SSH tunnel  127.0.0.1:54321 → Ubuntu :54321
+  ▼
+Ubuntu Deno backend
+  ├── /api/v1/*            REST (SQLite)
+  ├── /api/v1/session      device credential → session (Rust only)
+  ├── /functions/v1/chat   streaming UI messages → Gemma
+  └── SQLite WAL + optional MCP + llama-server
+```
 
-### 1. Shared device credential
+### Credentials
 
-On **one** machine:
+| Secret | Where it lives |
+|--------|----------------|
+| **Device credential** | `~/.config/xsimon-agent/device-token` on Fedora **and** Ubuntu (mode `600`). Read only by Rust (desktop) and the Deno backend. **Never** returned to or stored in the webview/JS. |
+| **Session token** | Short-lived; minted via `POST /api/v1/session` using the device credential. Webview uses only this for API and stream calls. |
+
+Generate once:
 
 ```bash
 node scripts/setup-device-credential.mjs
+# copy the same file to the other host, chmod 600
 ```
 
-Copy `~/.config/xsimon-agent/device-token` to the other host (same path, mode `600`).
-
-### 2. Ubuntu backend
+### Ubuntu backend
 
 ```bash
 cd backend
 cp .env.example .env.local
-# edit LM_STUDIO_BASE_URL, LM_STUDIO_MODEL, MCP_*, etc.
-# ensure XSIMON_DEVICE_TOKEN or device-token file is present
-deno task start
-# or from repo root:
-npm run backend:serve
+# LM_STUDIO_BASE_URL, LM_STUDIO_MODEL, optional MCP_TOOLBELT_*
+# Device token: file or XSIMON_DEVICE_TOKEN
+npm run backend:serve   # from repo root
+# or: cd backend && deno task start
 ```
 
-### 3. Fedora desktop
+Database: `~/.local/share/xsimon-agent/xsimon.db` (override with `XSIMON_DB_PATH`).
+
+### Fedora desktop
 
 ```bash
-# tunnel
 ssh -N -L 127.0.0.1:54321:127.0.0.1:54321 agenntserver
-
-# app
-cp .env.example .env   # VITE_FUNCTIONS_URL / VITE_API_URL → 127.0.0.1:54321
+cp .env.example .env   # VITE_API_URL / VITE_FUNCTIONS_URL → http://127.0.0.1:54321
 npm install
 npm run tauri:dev
 ```
 
-## Scripts
+App opens the workspace when a session can be minted (no cloud login).
+
+### Security notes (desktop)
+
+- Tauri CSP restricts script/connect targets to self + local backend + Vite/ipc.
+- Backend CORS allows only localhost Vite ports and Tauri origins (no `*`).
+- UI **Stop** aborts the client stream and calls `/api/v1/chat/cancel` so upstream Gemma generation is aborted.
+- MCP: if `MCP_TOOLBELT_URL` is unset and no user MCP servers exist, the UI reports that tools are unavailable (no fake tools).
+
+### Desktop scripts
 
 | Command | Purpose |
 |---------|---------|
-| `npm run backend:serve` | Start Ubuntu/local Deno backend |
+| `npm run backend:serve` | Start Deno backend |
 | `npm run functions:stop` | Stop backend processes |
-| `npm run tauri:dev` | Fedora desktop shell |
+| `npm run tauri:dev` | Native desktop shell |
 | `npm test` | Frontend unit tests |
-| `cd backend && deno task test` | Backend + migration tests |
+| `cd backend && deno task test` | Backend unit + contract tests |
 
-## Security
+---
 
-- Device credential is **not** in Vite env, source, or the frontend bundle.
-- Tauri reads it at runtime and attaches `Authorization: Bearer …`.
-- Backend rejects unauthenticated requests.
-- Never log the credential.
+## CLI surface
+
+The `cli/**` tree is a separate product surface. This desktop refactor does **not** modify CLI code or its dependencies. Refer to files under `cli/` for CLI setup, commands, and documentation.

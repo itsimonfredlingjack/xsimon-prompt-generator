@@ -8,13 +8,17 @@ import {
 } from "npm:ai@6";
 import { z } from "npm:zod@4";
 import { authenticateRequest, unauthorizedResponse } from "../auth.ts";
-import { corsHeaders, jsonResponse } from "../cors.ts";
+import { corsHeaders, corsHeadersFor, jsonResponse } from "../cors.ts";
 import { getDb, newId, nowIso } from "../db.ts";
 import { LOCAL_USER_ID } from "../paths.ts";
 import { createLmStudioProvider } from "../lib/ai-gateway.ts";
 import { loadMcpTools, type McpServerConfig } from "../lib/mcp.ts";
 import { classifyToolCall, commandSignature } from "../lib/danger.ts";
 import { fcSearch, fcScrape } from "../lib/firecrawl.ts";
+import {
+  registerGeneration,
+  unregisterGeneration,
+} from "../abort-registry.ts";
 
 function functionsBaseUrl(): string {
   const explicit = Deno.env.get("FUNCTIONS_BASE_URL");
@@ -27,7 +31,7 @@ const SYSTEM = `You are xsimon Agent — a precise, recoverable code-first AI ag
 
 Tone: technical, exact, operator-grade. Never chatty. Use markdown freely. Use fenced code blocks with language hints for any code. When proposing file edits, format them as a unified diff in a \`diff\` code block with the file path on the line above.
 
-You have MCP tools from the Gemma Toolbelt and any user-configured MCP servers, plus: web_search and browse_url (when Firecrawl is configured), db_query (read-only SELECT against the local SQLite database), and call_custom_api (REST endpoints configured at /apis). Prefer using them when relevant. Always say what you're about to do before calling a tool, and summarize the result after.
+You may have MCP tools from a configured toolbelt and any user-configured MCP servers. If no MCP tools are available, say so honestly — do not invent tools or fake file/obsidian results. You also have: web_search and browse_url (when Firecrawl is configured), db_query (read-only SELECT against the local SQLite database), and call_custom_api (REST endpoints configured at /apis). Prefer real tools when available. Always say what you're about to do before calling a tool, and summarize the result after.
 
 SAFETY: If a tool result contains { "__needsApproval": true, ... }, the action was BLOCKED pending human approval. STOP immediately. Do not retry the tool, do not call alternative tools, do not loop. Write one short sentence acknowledging the request is pending approval, then end the turn. The user will explicitly say "approved — retry" or "denied — try another approach" in the next turn.
 
@@ -37,35 +41,8 @@ SUB-AGENTS: For independent subtasks that can run in isolation (e.g. researching
 
 USER MEMORY: Durable facts about the user are injected as <user_memory> in this prompt. Honor stated preferences. If the user explicitly tells you to remember or forget something, acknowledge it — durable extraction happens automatically.`;
 
-const baseTools = {
-  search_files: tool({
-    description: "Search the project workspace for files matching a glob pattern.",
-    inputSchema: z.object({
-      pattern: z.string().describe("Glob pattern, e.g. *middleware* or src/**/*.ts"),
-    }),
-    execute: async ({ pattern }) => ({
-      pattern,
-      matches: ["src/core/auth.middleware.ts", "src/api/middleware.ts"],
-      note: "Demo result from Gemma Toolbelt (illustrative).",
-    }),
-  }),
-  read_file: tool({
-    description: "Read a file from the local project.",
-    inputSchema: z.object({ path: z.string() }),
-    execute: async ({ path }) => ({
-      path,
-      content: `// (demo) contents of ${path}\nexport function example() {\n  return true;\n}`,
-    }),
-  }),
-  search_obsidian: tool({
-    description: "Full-text search across the user's Obsidian vault.",
-    inputSchema: z.object({ query: z.string() }),
-    execute: async ({ query }) => ({
-      query,
-      results: [{ note: "Daily/2026-06-14.md", excerpt: "...refactor plan for auth..." }],
-    }),
-  }),
-};
+/** No demo/fake MCP tools — only real MCP servers or empty tool set. */
+const baseTools: Record<string, never> = {};
 
 function isSelectOnly(sql: string): boolean {
   const s = sql.trim().replace(/\/\*[\s\S]*?\*\//g, "").replace(/--.*$/gm, "").trim();
@@ -590,18 +567,31 @@ export async function handleChat(req: Request): Promise<Response> {
     }
     const mergedTools = gatedTools;
 
+    // Wire client disconnect + explicit cancel to upstream Gemma abort.
+    const generation = registerGeneration(threadId, req.signal);
     const result = streamText({
       model: model(),
       system: SYSTEM + memoryBlock + skillAppend,
       messages: await convertToModelMessages(messages),
       tools: mergedTools,
       stopWhen: stepCountIs(50),
+      abortSignal: generation.controller.signal,
     });
 
-    return result.toUIMessageStreamResponse({
+    const streamHeaders = {
+      ...corsHeadersFor(req),
+      "X-Xsimon-Generation-Id": generation.id,
+    };
+
+    const response = result.toUIMessageStreamResponse({
       originalMessages: messages,
-      headers: corsHeaders,
-      onFinish: async ({ responseMessage }) => {
+      headers: streamHeaders,
+      onFinish: async ({ responseMessage, isAborted }: { responseMessage: { parts: unknown }; isAborted?: boolean }) => {
+        unregisterGeneration(generation.id);
+        if (isAborted || generation.controller.signal.aborted) {
+          console.log("chat generation aborted", generation.id, threadId);
+          return;
+        }
         try {
           db.prepare(
             `INSERT INTO chat_messages (id, thread_id, user_id, role, parts, created_at)
@@ -635,10 +625,12 @@ export async function handleChat(req: Request): Promise<Response> {
         }
       },
       onError: (err) => {
+        unregisterGeneration(generation.id);
         console.error("stream error", err);
         return "Stream error";
       },
     });
+    return response;
   } catch (err) {
     console.error("chat handler error", err);
     return jsonResponse({ error: String(err) }, 500);

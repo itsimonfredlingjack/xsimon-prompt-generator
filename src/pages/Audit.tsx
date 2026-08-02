@@ -11,8 +11,8 @@ type AuditRow = {
   thread_id: string;
   tool_name: string;
   tool_call_id: string;
-  input: any;
-  output: any;
+  input: unknown;
+  output: unknown;
   severity: "high" | "medium";
   reason: string;
   status: "pending" | "approved" | "denied" | "completed" | "failed";
@@ -48,7 +48,7 @@ export default function Audit() {
             "id.in": threadIds.join(","),
           });
           const map: Record<string, string> = {};
-          (ts ?? []).forEach((t: any) => { map[t.id] = t.title || "Untitled"; });
+          (ts ?? []).forEach((t: unknown) => { map[t.id] = t.title || "Untitled"; });
           setThreadTitles(map);
         }
       } catch {

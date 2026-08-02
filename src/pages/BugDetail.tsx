@@ -33,7 +33,7 @@ export default function BugDetail() {
   const fetchBug = async () => {
     if (!id) return;
     try {
-      const data = await api.get<any>(`bugs/${id}`);
+      const data = await api.get<Record<string, unknown>>(`bugs/${id}`);
       setBug(data);
     } catch {
       setBug(null);
@@ -44,13 +44,13 @@ export default function BugDetail() {
   const fetchComments = async () => {
     if (!id) return;
     try {
-      const data = await api.get<any[]>("comments", { "bug_id.eq": id, order: "created_at.asc" });
+      const data = await api.get<unknown[]>("comments", { "bug_id.eq": id, order: "created_at.asc" });
       setComments(data || []);
-      const userIds = [...new Set((data || []).map((c: any) => c.user_id))];
+      const userIds = [...new Set((data || []).map((c: unknown) => c.user_id))];
       if (userIds.length > 0) {
-        const profileData = await api.get<any[]>("profiles", { "user_id.in": userIds.join(",") });
+        const profileData = await api.get<unknown[]>("profiles", { "user_id.in": userIds.join(",") });
         const map: Record<string, string> = {};
-        (profileData || []).forEach((p: any) => { map[p.user_id] = p.full_name; });
+        (profileData || []).forEach((p: unknown) => { map[p.user_id] = p.full_name; });
         setProfiles(prev => ({ ...prev, ...map }));
       }
     } catch {
@@ -73,8 +73,8 @@ export default function BugDetail() {
       });
       toast({ title: `Status updated to ${newStatus.replace("_", " ")}` });
       fetchBug();
-    } catch (error: any) {
-      toast({ title: "Failed to update status", description: error?.message, variant: "destructive" });
+    } catch (error: unknown) {
+      toast({ title: "Failed to update status", description: (error instanceof Error ? error.message : String(error)), variant: "destructive" });
     }
   };
 
@@ -87,8 +87,8 @@ export default function BugDetail() {
       });
       setNewComment("");
       fetchComments();
-    } catch (error: any) {
-      toast({ title: "Failed to add comment", description: error?.message, variant: "destructive" });
+    } catch (error: unknown) {
+      toast({ title: "Failed to add comment", description: (error instanceof Error ? error.message : String(error)), variant: "destructive" });
     }
     setSubmittingComment(false);
   };

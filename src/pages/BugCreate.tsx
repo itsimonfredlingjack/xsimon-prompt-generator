@@ -41,10 +41,10 @@ export default function BugCreate() {
     }
     setSubmitting(true);
     try {
-      const data = await api.post<any>("bugs", { ...trimmed, reporter_id: user.id });
+      const data = await api.post<Record<string, unknown>>("bugs", { ...trimmed, reporter_id: user.id });
       toast({ title: "Bug reported!", description: `Tracking ID: ${data.tracking_id}` });
       navigate("/");
-    } catch (error: any) {
+    } catch (error: unknown) {
       toast({ title: "Failed to create bug", description: error.message, variant: "destructive" });
     } finally {
       setSubmitting(false);

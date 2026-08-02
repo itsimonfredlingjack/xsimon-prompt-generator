@@ -46,9 +46,9 @@ export function CommandPalette() {
     if (!open || !user) return;
     (async () => {
       const [t, s, m] = await Promise.all([
-        api.get<any[]>("chat_threads", { order: "updated_at.desc", limit: 8 }),
-        api.get<any[]>("skills", { order: "name.asc" }),
-        api.get<any[]>("mcp_servers", { order: "name.asc" }),
+        api.get<unknown[]>("chat_threads", { order: "updated_at.desc", limit: 8 }),
+        api.get<unknown[]>("skills", { order: "name.asc" }),
+        api.get<unknown[]>("mcp_servers", { order: "name.asc" }),
       ]);
       setThreads(t ?? []);
       setSkills((s ?? []) as Skill[]);
@@ -66,9 +66,9 @@ export function CommandPalette() {
     setSkills((prev) => prev.map((x) => (x.id === skill.id ? { ...x, enabled: next } : x)));
     try {
       await api.patch(`skills/${skill.id}`, { enabled: next });
-    } catch (e: any) {
+    } catch (e: unknown) {
       setSkills((prev) => prev.map((x) => (x.id === skill.id ? { ...x, enabled: !next } : x)));
-      toast({ title: "Could not update skill", description: e?.message, variant: "destructive" });
+      toast({ title: "Could not update skill", description: (e instanceof Error ? e.message : String(e)), variant: "destructive" });
     }
   };
 
@@ -77,9 +77,9 @@ export function CommandPalette() {
     setServers((prev) => prev.map((x) => (x.id === server.id ? { ...x, enabled: next } : x)));
     try {
       await api.patch(`mcp_servers/${server.id}`, { enabled: next });
-    } catch (e: any) {
+    } catch (e: unknown) {
       setServers((prev) => prev.map((x) => (x.id === server.id ? { ...x, enabled: !next } : x)));
-      toast({ title: "Could not update server", description: e?.message, variant: "destructive" });
+      toast({ title: "Could not update server", description: (e instanceof Error ? e.message : String(e)), variant: "destructive" });
     }
   };
 
@@ -87,7 +87,7 @@ export function CommandPalette() {
     if (handlers.onNewChat) return handlers.onNewChat();
     if (!user) return;
     try {
-      const data = await api.post<any>("chat_threads", { title: "New chat" });
+      const data = await api.post<Record<string, unknown>>("chat_threads", { title: "New chat" });
       if (data?.id) navigate(`/c/${data.id}`);
     } catch { /* ignore */ }
   };

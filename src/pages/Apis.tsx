@@ -35,7 +35,7 @@ export default function Apis() {
   const load = async () => {
     setLoading(true);
     try {
-      const data = await api.get<any[]>("custom_apis", { order: "created_at.desc" });
+      const data = await api.get<unknown[]>("custom_apis", { order: "created_at.desc" });
       setApis((data ?? []).map((a) => ({
         ...a,
         has_auth: !!(a.auth_header_name && a.auth_header_value),
@@ -67,8 +67,8 @@ export default function Apis() {
         auth_header_name: form.auth_header_name.trim() || null,
         auth_header_value: form.auth_header_value || null,
       });
-    } catch (e: any) {
-      toast({ title: "Could not save", description: e?.message, variant: "destructive" });
+    } catch (e: unknown) {
+      toast({ title: "Could not save", description: (e instanceof Error ? e.message : String(e)), variant: "destructive" });
       return;
     }
     setCreating(false);

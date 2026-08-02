@@ -64,7 +64,7 @@ export function LibraryDialog({ open, onOpenChange }: { open: boolean; onOpenCha
   );
 }
 
-function TabTrig({ value, icon, children }: any) {
+function TabTrig({ value, icon, children }: unknown) {
   return (
     <TabsTrigger
       value={value}
@@ -87,8 +87,8 @@ function SkillsPanel() {
 
   const load = async () => {
     setLoading(true);
-    const data = await api.get<any[]>("skills", { order: "created_at.desc" });
-    setSkills((data as any) ?? []);
+    const data = await api.get<unknown[]>("skills", { order: "created_at.desc" });
+    setSkills((data as unknown) ?? []);
     setLoading(false);
   };
   useEffect(() => { if (user) load(); }, [user]);
@@ -114,8 +114,8 @@ function SkillsPanel() {
         enabled: true,
         source: `catalog:${c.slug}`,
       });
-    } catch (e: any) {
-      toast({ title: "Install failed", description: e?.message, variant: "destructive" });
+    } catch (e: unknown) {
+      toast({ title: "Install failed", description: (e instanceof Error ? e.message : String(e)), variant: "destructive" });
       return;
     }
     toast({ title: `Installed ${c.name}` });
@@ -220,9 +220,9 @@ function SkillEditor({ skill, onClose, onSaved }: { skill: Skill | null; onClose
     try {
       if (skill) await api.patch(`skills/${skill.id}`, payload);
       else await api.post("skills", { ...payload, source: "user" });
-    } catch (e: any) {
+    } catch (e: unknown) {
       setSaving(false);
-      toast({ title: "Save failed", description: e?.message, variant: "destructive" });
+      toast({ title: "Save failed", description: (e instanceof Error ? e.message : String(e)), variant: "destructive" });
       return;
     }
     setSaving(false);
@@ -262,14 +262,20 @@ function McpPanel() {
   const [servers, setServers] = useState<McpServer[]>([]);
   const [loading, setLoading] = useState(true);
   const [adding, setAdding] = useState(false);
+  const [toolbeltConfigured, setToolbeltConfigured] = useState<boolean | null>(null);
 
   const load = async () => {
     setLoading(true);
     try {
-      const data = await api.get<any[]>("mcp_servers", { order: "created_at.desc" });
-      setServers((data as any) ?? []);
+      const [data, status] = await Promise.all([
+        api.get<unknown[]>("mcp_servers", { order: "created_at.desc" }),
+        api.get<{ mcp?: { toolbeltConfigured?: boolean } }>("status").catch(() => null),
+      ]);
+      setServers((data as unknown) ?? []);
+      setToolbeltConfigured(status?.mcp?.toolbeltConfigured ?? false);
     } catch {
       setServers([]);
+      setToolbeltConfigured(false);
     }
     setLoading(false);
   };
@@ -304,8 +310,15 @@ function McpPanel() {
         </Button>
       </SectionHeader>
 
+      {toolbeltConfigured === false && (
+        <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-200/90">
+          Built-in Gemma Toolbelt is <span className="font-semibold">not configured</span> on the Ubuntu backend
+          (`MCP_TOOLBELT_URL` empty). No fake tools are injected. Configure the toolbelt env or add a real MCP server below.
+        </div>
+      )}
+
       {loading ? <Loader /> : servers.length === 0 ? (
-        <Empty text="No MCP servers yet. Add a remote MCP server URL to extend the agent with new tools." />
+        <Empty text="No MCP servers configured. The agent will not show placeholder MCP tools until a real server is added or MCP_TOOLBELT_URL is set on Ubuntu." />
       ) : (
         <div className="space-y-2">
           {servers.map((s) => (
@@ -356,14 +369,14 @@ function McpEditor({ onClose, onSaved }: { onClose: () => void; onSaved: () => v
       return;
     }
     setSaving(true);
-    let inserted: any;
+    let inserted: unknown;
     try {
       inserted = await api.post("mcp_servers", {
         name: name.trim(), url: url.trim(), bearer_token: token.trim() || null, enabled: true,
       });
-    } catch (e: any) {
+    } catch (e: unknown) {
       setSaving(false);
-      toast({ title: "Save failed", description: e?.message, variant: "destructive" });
+      toast({ title: "Save failed", description: (e instanceof Error ? e.message : String(e)), variant: "destructive" });
       return;
     }
 
@@ -401,7 +414,7 @@ function McpEditor({ onClose, onSaved }: { onClose: () => void; onSaved: () => v
 }
 
 function StatusPill({ status }: { status: string }) {
-  const map: Record<string, { c: string; i: any; l: string }> = {
+  const map: Record<string, { c: string; i: unknown; l: string }> = {
     ready: { c: "text-green-400 bg-green-500/10 border-green-500/30", i: <CheckCircle2 className="w-3 h-3" />, l: "Ready" },
     error: { c: "text-red-400 bg-red-500/10 border-red-500/30", i: <XCircle className="w-3 h-3" />, l: "Error" },
     unknown: { c: "text-zinc-500 bg-chat-border border-chat-border", i: null, l: "Untested" },
@@ -431,7 +444,7 @@ function MarketPanel() {
 
 /* ----------------------------- Bits ----------------------------- */
 
-function SectionHeader({ title, sub, children }: any) {
+function SectionHeader({ title, sub, children }: unknown) {
   return (
     <div className="flex items-center justify-between mb-4">
       <div>
@@ -442,7 +455,7 @@ function SectionHeader({ title, sub, children }: any) {
     </div>
   );
 }
-function Field({ label, children }: any) {
+function Field({ label, children }: unknown) {
   return (
     <label className="block">
       <div className="text-[11px] font-mono uppercase tracking-wider text-zinc-500 mb-1.5">{label}</div>

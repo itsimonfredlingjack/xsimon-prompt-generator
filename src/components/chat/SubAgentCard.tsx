@@ -13,10 +13,10 @@ export type SubAgentResult = {
 };
 
 export function isSubAgentResult(output: unknown): output is SubAgentResult {
-  return !!output && typeof output === "object" && (output as any).__subagent === true;
+  return !!output && typeof output === "object" && (output as unknown).__subagent === true;
 }
 
-export function SubAgentCard({ part }: { part: any }) {
+export function SubAgentCard({ part }: { part: { type?: string; text?: string; output?: unknown; state?: string; input?: unknown; errorText?: string } }) {
   const [open, setOpen] = useState(false);
   const state: string = part.state || "input-streaming";
   const isRunning = state === "input-streaming" || state === "input-available";

@@ -14,7 +14,7 @@ export type PlanPayload = {
 };
 
 export function isPlanPayload(output: unknown): output is PlanPayload {
-  return !!output && typeof output === "object" && (output as any).__needsPlanApproval === true;
+  return !!output && typeof output === "object" && (output as unknown).__needsPlanApproval === true;
 }
 
 export function PlanApprovalCard({
@@ -50,8 +50,8 @@ export function PlanApprovalCard({
       const final = decision === "approve" ? "approved" : "rejected";
       setDone(final);
       onResolved(final);
-    } catch (e: any) {
-      toast({ title: "Plan decision failed", description: e?.message ?? String(e), variant: "destructive" });
+    } catch (e: unknown) {
+      toast({ title: "Plan decision failed", description: (e instanceof Error ? e.message : String(e)) ?? String(e), variant: "destructive" });
     } finally {
       setBusy(false);
     }

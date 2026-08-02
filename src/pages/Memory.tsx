@@ -63,9 +63,9 @@ export default function Memory() {
     setMemories((m) => m.filter((x) => x.id !== id));
     try {
       await api.delete(`agent_memories/${id}`);
-    } catch (e: any) {
+    } catch (e: unknown) {
       setMemories(prev);
-      toast({ title: "Could not delete", description: e?.message, variant: "destructive" });
+      toast({ title: "Could not delete", description: (e instanceof Error ? e.message : String(e)), variant: "destructive" });
     }
   };
 
@@ -80,8 +80,8 @@ export default function Memory() {
     if (!val) return;
     try {
       await api.patch(`agent_memories/${editingId}`, { content: val });
-    } catch (e: any) {
-      toast({ title: "Could not save", description: e?.message, variant: "destructive" });
+    } catch (e: unknown) {
+      toast({ title: "Could not save", description: (e instanceof Error ? e.message : String(e)), variant: "destructive" });
       return;
     }
     setMemories((prev) => prev.map((m) => (m.id === editingId ? { ...m, content: val } : m)));

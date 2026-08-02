@@ -60,8 +60,8 @@ export default function Watchers() {
         event_types: form.event_types.length ? form.event_types : ["INSERT"],
         instructions: form.instructions.trim(),
       });
-    } catch (e: any) {
-      toast({ title: "Could not create watcher", description: e?.message, variant: "destructive" });
+    } catch (e: unknown) {
+      toast({ title: "Could not create watcher", description: (e instanceof Error ? e.message : String(e)), variant: "destructive" });
       return;
     }
     setCreating(false);

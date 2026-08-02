@@ -1,6 +1,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { api, type LocalProfile, type LocalUser } from "@/lib/api";
-import { clearDeviceTokenCache, getDeviceToken } from "@/lib/device-token";
+import {
+  clearDeviceTokenCache,
+  getSessionToken,
+  hasDeviceCredential,
+} from "@/lib/device-token";
+import { isDesktop } from "@/lib/platform";
 
 interface AuthContextType {
   user: LocalUser | null;
@@ -26,13 +31,42 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setLoading(true);
     setBackendError(null);
     try {
-      const token = await getDeviceToken();
+      if (isDesktop()) {
+        const hasCred = await hasDeviceCredential();
+        if (!hasCred) {
+          setUser(null);
+          setSession(null);
+          setProfile(null);
+          setBackendError(
+            "Device credential not found. Place the shared token at ~/.config/xsimon-agent/device-token (mode 600). The credential never enters the webview.",
+          );
+          return;
+        }
+      }
+
+      // Short-lived session only — Rust exchanges the device credential.
+      let token: string | null = null;
+      try {
+        token = await getSessionToken(true);
+      } catch (sessionErr) {
+        setUser(null);
+        setSession(null);
+        setProfile(null);
+        setBackendError(
+          sessionErr instanceof Error
+            ? sessionErr.message
+            : "Could not create a backend session. Check the SSH tunnel and Ubuntu backend.",
+        );
+        return;
+      }
       if (!token) {
         setUser(null);
         setSession(null);
         setProfile(null);
         setBackendError(
-          "Device credential not found. Place the shared token at ~/.config/xsimon-agent/device-token (mode 600).",
+          isDesktop()
+            ? "Could not create a backend session. Check the SSH tunnel and Ubuntu backend."
+            : "Desktop shell required. The browser cannot hold the device credential.",
         );
         return;
       }
@@ -69,11 +103,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const signOut = async () => {
+    try {
+      await api.delete("session").catch(() => undefined);
+    } catch {
+      /* ignore */
+    }
     clearDeviceTokenCache();
     setUser(null);
     setSession(null);
     setProfile(null);
-    setBackendError("Signed out of this session. Restart the app to re-read the device credential.");
+    setBackendError("Session cleared. Restart or reconnect to mint a new short-lived session.");
   };
 
   return (

@@ -248,7 +248,8 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
       params.push(q.limit);
     }
 
-    const rows = db.prepare(sql).all(...params) as Record<string, unknown>[];
+    // deno-lint-ignore no-explicit-any
+    const rows = db.prepare(sql).all(...(params as any[])) as Record<string, unknown>[];
     const decoded = rows.map((r) => decodeRow(r, cfg.jsonCols, cfg.boolCols));
 
     if (id || q.single || q.maybeSingle) {
@@ -288,7 +289,7 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
     try {
       db.prepare(
         `INSERT INTO ${cfg.table} (${cols.join(",")}) VALUES (${placeholders})`,
-      ).run(...values);
+      ).run(...(values as any[]));
     } catch (e) {
       return jsonResponse({ error: String(e) }, 400);
     }
@@ -308,23 +309,22 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
 
     // touch updated_at when present
     if (!("updated_at" in body)) {
-      const hasUpdated = db
-        .prepare(`PRAGMA table_info(${cfg.table})`)
-        .all()
-        .some((c: { name: string }) => c.name === "updated_at");
+      const cols = db.prepare(`PRAGMA table_info(${cfg.table})`).all() as Array<{ name: string }>;
+      const hasUpdated = cols.some((c) => c.name === "updated_at");
       if (hasUpdated) body.updated_at = nowIso();
     }
 
     const sets = Object.keys(body).map((k) => `${k} = ?`);
     const vals = Object.keys(body).map((k) => encodeValue(k, body[k], cfg));
     vals.push(id);
+    const bind: any[] = vals;
     if (cfg.userScoped) {
-      vals.push(LOCAL_USER_ID);
+      bind.push(LOCAL_USER_ID);
       db.prepare(
         `UPDATE ${cfg.table} SET ${sets.join(", ")} WHERE id = ? AND ${cfg.userCol ?? "user_id"} = ?`,
-      ).run(...vals);
+      ).run(...bind);
     } else {
-      db.prepare(`UPDATE ${cfg.table} SET ${sets.join(", ")} WHERE id = ?`).run(...vals);
+      db.prepare(`UPDATE ${cfg.table} SET ${sets.join(", ")} WHERE id = ?`).run(...bind);
     }
     const row = db.prepare(`SELECT * FROM ${cfg.table} WHERE id = ?`).get(id) as
       | Record<string, unknown>

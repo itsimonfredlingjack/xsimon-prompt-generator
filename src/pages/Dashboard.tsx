@@ -53,7 +53,7 @@ export default function Dashboard() {
   useEffect(() => {
     const fetchBugs = async () => {
       try {
-        const data = await api.get<any[]>("bugs", { order: "created_at.desc" });
+        const data = await api.get<unknown[]>("bugs", { order: "created_at.desc" });
         setBugs(data || []);
       } catch {
         setBugs([]);

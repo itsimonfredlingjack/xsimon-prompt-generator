@@ -80,7 +80,7 @@ export default function Chat() {
           "thread_id.eq": threadId,
           order: "created_at.asc",
         });
-        const msgs: UIMessage[] = (data ?? []).map((row: any) => ({
+        const msgs: UIMessage[] = (data ?? []).map((row: { id: string; role: string; parts?: unknown }) => ({
           id: row.id,
           role: row.role,
           parts: row.parts ?? [],
@@ -111,6 +111,17 @@ export default function Chat() {
     },
     onFinish: () => loadThreads(),
   });
+
+  /** Abort client stream AND upstream Gemma generation on Ubuntu. */
+  const stopGeneration = async () => {
+    stop();
+    if (!threadId) return;
+    try {
+      await api.post("chat/cancel", { threadId });
+    } catch {
+      /* tunnel may already be down */
+    }
+  };
 
   const [input, setInput] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -501,7 +512,7 @@ export default function Chat() {
                 {isLoading ? (
                   <button
                     type="button"
-                    onClick={stop}
+                    onClick={() => void stopGeneration()}
                     aria-label="Stop generation"
                     className="p-2 bg-chat-border hover:bg-zinc-800 text-zinc-200 rounded-xl transition-all"
                   >
@@ -577,14 +588,14 @@ function Message({ message, onApprovalResolved, onPlanResolved }: { message: UIM
         {isUser ? "U" : <div className="w-3 h-3 bg-chat-accent rounded-full" />}
       </div>
       <div className="flex-1 pt-1.5 space-y-3 min-w-0">
-        {message.parts.map((part: any, i: number) => {
+        {message.parts.map((part: { type?: string; text?: string; output?: unknown; state?: string; input?: unknown; errorText?: string }, i: number) => {
           if (part.type === "text") {
             return (
               <div key={i} className="prose-chat text-[15px] text-chat-text">
                 <ReactMarkdown
                   remarkPlugins={[remarkGfm]}
                   components={{
-                    code({ inline, className, children }: any) {
+                    code({ inline, className, children }: unknown) {
                       const match = /language-(\w+)/.exec(className || "");
                       const lang = match?.[1];
                       if (inline) return <code>{children}</code>;
@@ -659,37 +670,13 @@ function CodeBlock({ language, children }: { language?: string; children: string
   );
 }
 
-function ToolCard({ part, onApprovalResolved, onPlanResolved }: { part: any; onApprovalResolved?: (d: "approved" | "denied") => void; onPlanResolved?: (d: "approved" | "rejected") => void }) {
-  // Render plan-approval card when output is plan sentinel.
-  if (isPlanPayload(part.output)) {
-    return (
-      <PlanApprovalCard
-        payload={part.output}
-        onResolved={(d) => onPlanResolved?.(d)}
-      />
-    );
-  }
-  // Render sub-agent card when output is sub-agent result, OR while the tool call is in-flight.
-  if (part.type === "tool-spawn_subagent" || isSubAgentResult(part.output)) {
-    return <SubAgentCard part={part} />;
-  }
-  // Render danger-approval card when the tool result is a sentinel.
-  if (isApprovalPayload(part.output)) {
-    return (
-      <DangerApprovalCard
-        payload={part.output}
-        onResolved={(d) => onApprovalResolved?.(d)}
-      />
-    );
-  }
+function ToolCard({ part, onApprovalResolved, onPlanResolved }: { part: { type?: string; text?: string; output?: unknown; state?: string; input?: unknown; errorText?: string }; onApprovalResolved?: (d: "approved" | "denied") => void; onPlanResolved?: (d: "approved" | "rejected") => void }) {
   const [open, setOpen] = useState(false);
   const name = shortToolName(part.type || "");
   const state: string = part.state || "input-streaming";
   const isRunning = state === "input-streaming" || state === "input-available";
   const isDone = state === "output-available";
   const isError = state === "output-error";
-
-  // Track start + end timestamps locally for elapsed display.
   const startRef = useRef<number>(Date.now());
   const endRef = useRef<number | null>(null);
   const [, force] = useState(0);
@@ -701,12 +688,32 @@ function ToolCard({ part, onApprovalResolved, onPlanResolved }: { part: any; onA
     }
   }, [isDone, isError]);
 
-  // Tick while running.
   useEffect(() => {
     if (!isRunning) return;
     const t = setInterval(() => force((n) => n + 1), 200);
     return () => clearInterval(t);
   }, [isRunning]);
+
+  // Render plan-approval card when output is plan sentinel.
+  if (isPlanPayload(part.output)) {
+    return (
+      <PlanApprovalCard
+        payload={part.output}
+        onResolved={(d) => onPlanResolved?.(d)}
+      />
+    );
+  }
+  if (part.type === "tool-spawn_subagent" || isSubAgentResult(part.output)) {
+    return <SubAgentCard part={part} />;
+  }
+  if (isApprovalPayload(part.output)) {
+    return (
+      <DangerApprovalCard
+        payload={part.output}
+        onResolved={(d) => onApprovalResolved?.(d)}
+      />
+    );
+  }
 
   const elapsedMs = (endRef.current ?? Date.now()) - startRef.current;
   const elapsedLabel = elapsedMs < 1000 ? `${elapsedMs}ms` : `${(elapsedMs / 1000).toFixed(1)}s`;
@@ -778,11 +785,11 @@ function ToolCard({ part, onApprovalResolved, onPlanResolved }: { part: any; onA
 
 function ToolSummaryChip({ message }: { message: UIMessage }) {
   const tools = (message.parts || []).filter(
-    (p: any) => typeof p.type === "string" && p.type.startsWith("tool-"),
+    (p: unknown) => typeof p.type === "string" && p.type.startsWith("tool-"),
   );
   if (tools.length === 0) return null;
   const counts = new Map<string, number>();
-  for (const p of tools as any[]) {
+  for (const p of tools as unknown[]) {
     const n = shortToolName(p.type);
     counts.set(n, (counts.get(n) ?? 0) + 1);
   }
