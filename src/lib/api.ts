@@ -2,7 +2,7 @@
  * Local backend REST client (replaces Supabase PostgREST).
  */
 
-import { authHeaders } from "@/lib/device-token";
+import { authHeaders, authenticatedFetch, remintSessionAfter401 } from "@/lib/device-token";
 
 export function apiBaseUrl(): string {
   const base =
@@ -29,6 +29,7 @@ async function request<T>(
   path: string,
   body?: unknown,
   query?: Record<string, string | number | boolean | undefined | null>,
+  retried = false,
 ): Promise<T> {
   const url = new URL(apiUrl(path));
   if (query) {
@@ -60,6 +61,13 @@ async function request<T>(
     throw e;
   }
 
+  if (res.status === 401 && !retried) {
+    const token = await remintSessionAfter401();
+    if (token) {
+      return request<T>(method, path, body, query, true);
+    }
+  }
+
   if (res.status === 204) return undefined as T;
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -86,6 +94,9 @@ export const api = {
     }>("me"),
   health: () => api.get<{ ok: boolean; userId: string }>("health"),
 };
+
+/** Exported for streaming transports that need the same 401 policy. */
+export { authenticatedFetch };
 
 export type LocalUser = {
   id: string;

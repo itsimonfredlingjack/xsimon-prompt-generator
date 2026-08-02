@@ -68,7 +68,9 @@ App opens the workspace when a session can be minted (no cloud login).
 
 - Tauri CSP restricts script/connect targets to self + local backend + Vite/ipc.
 - Backend CORS allows only localhost Vite ports and Tauri origins (no `*`).
-- UI **Stop** aborts the client stream and calls `/api/v1/chat/cancel` so upstream Gemma generation is aborted.
+- Session tokens always include an accurate `expires_at`. On any **401**, the shell remints once via Rust and retries the request (no retry loops). Backend restart / webview reload recover without restarting the OS app.
+- REST filters, order, and body keys are allowlisted per resource (unknown identifiers → 400).
+- UI **Stop** aborts the client stream and calls `/api/v1/chat/cancel` so upstream Gemma generation is aborted (registered before MCP setup).
 - MCP: if `MCP_TOOLBELT_URL` is unset and no user MCP servers exist, the UI reports that tools are unavailable (no fake tools).
 
 ### Desktop scripts

@@ -80,6 +80,22 @@ export async function handleChat(req: Request): Promise<Response> {
       return jsonResponse({ error: "Forbidden" }, 403);
     }
 
+    // Register immediately so UI stop aborts during tool/MCP setup, not only after streamText starts.
+    const generation = registerGeneration(threadId, req.signal);
+    const abortIfCancelled = (): Response | null => {
+      if (generation.controller.signal.aborted) {
+        unregisterGeneration(generation.id);
+        return new Response(null, {
+          status: 499,
+          headers: {
+            ...corsHeadersFor(req),
+            "X-Xsimon-Generation-Id": generation.id,
+          },
+        });
+      }
+      return null;
+    };
+
     const last = messages[messages.length - 1];
     let lastUserText = "";
     if (last && last.role === "user") {
@@ -567,8 +583,12 @@ export async function handleChat(req: Request): Promise<Response> {
     }
     const mergedTools = gatedTools;
 
-    // Wire client disconnect + explicit cancel to upstream Gemma abort.
-    const generation = registerGeneration(threadId, req.signal);
+    {
+      const early = abortIfCancelled();
+      if (early) return early;
+    }
+
+    // Wire client disconnect + explicit cancel to upstream Gemma abort (already registered).
     const result = streamText({
       model: model(),
       system: SYSTEM + memoryBlock + skillAppend,
@@ -636,3 +656,6 @@ export async function handleChat(req: Request): Promise<Response> {
     return jsonResponse({ error: String(err) }, 500);
   }
 }
+
+// Note: generations registered for a request are unregistered in stream onFinish/onError,
+// or immediately when cancel races before streamText.

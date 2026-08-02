@@ -1,4 +1,4 @@
-import { authHeaders } from "@/lib/device-token";
+import { authHeaders, remintSessionAfter401 } from "@/lib/device-token";
 import { apiBaseUrl } from "@/lib/api";
 
 export function functionsUrl(path: string): string {
@@ -13,6 +13,7 @@ export async function invokeFunction(
     body?: unknown;
     headers?: Record<string, string>;
   } = {},
+  retried = false,
 ): Promise<{ data: unknown; error: Error | null }> {
   const headers = await authHeaders({
     "Content-Type": "application/json",
@@ -37,6 +38,14 @@ export async function invokeFunction(
     }
     return { data: null, error: e instanceof Error ? e : new Error(msg) };
   }
+
+  if (res.status === 401 && !retried) {
+    const token = await remintSessionAfter401();
+    if (token) {
+      return invokeFunction(name, opts, true);
+    }
+  }
+
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const msg =

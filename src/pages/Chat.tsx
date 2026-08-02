@@ -7,7 +7,7 @@ import remarkGfm from "remark-gfm";
 import { ArrowUp, Plus, Paperclip, Settings, Share2, Square, Loader2, Wrench, ChevronDown, ChevronRight, Library, Mic, X, ShieldAlert, Brain, FolderOpen, Network, LayoutDashboard } from "lucide-react";
 import { functionsUrl } from "@/lib/functions";
 import { api, type ChatThread, type ChatMessage } from "@/lib/api";
-import { authHeaders } from "@/lib/device-token";
+import { authHeaders, authenticatedFetch } from "@/lib/device-token";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
@@ -98,6 +98,8 @@ export default function Chat() {
     return new DefaultChatTransport({
       api: functionsUrl("chat"),
       headers: async () => authHeaders(),
+      // 401 → remint session once and retry (backend restart / expiry recovery)
+      fetch: authenticatedFetch as typeof fetch,
       body: { threadId },
     });
   }, [session?.access_token, threadId]);
