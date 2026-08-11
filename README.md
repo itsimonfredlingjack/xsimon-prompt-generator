@@ -1,90 +1,122 @@
-# xsimon Agent
+# xsimon Prompt Generator
 
-Two surfaces share this repository:
+Desktop app that takes unstructured text and half-formed ideas — notes, dictated
+speech, rough sketches of intent — and turns them into well-formed AI prompts.
 
-| Surface | Purpose |
-|---------|---------|
-| **Desktop** (this branch’s focus) | Single-user Fedora Tauri app ↔ Ubuntu private backend |
-| **CLI** (`cli/**`) | Separate command-line tooling — see `cli/` for its own docs and layout |
+It structures content into **role**, **context**, **instructions**, **examples**, and
+**output format**; suggests missing terminology (especially for **code** and **visual
+design**); lets you edit sections independently; and keeps nondestructive **versions**.
+Creative suggestions are always shown for accept/reject — never applied silently.
 
-Do not conflate them: desktop no longer uses Supabase; the CLI is unchanged by the desktop architecture work.
+This is a **standalone sibling** of `xsimon-agent`, not a fork you keep in sync. Same
+general stack pattern, separate product: own config paths, own ports, own database.
 
----
+More design notes and the phased plan live in `docs/prompt-builder/` if you want
+background; you do not need that folder to run the app.
 
-## Desktop architecture
+## How the pieces connect
 
 ```
-Fedora Tauri (webview + Rust shell)
-  │  short-lived session token only (never the device credential)
-  ▼
-SSH tunnel  127.0.0.1:54321 → Ubuntu :54321
-  ▼
-Ubuntu Deno backend
-  ├── /api/v1/*            REST (SQLite)
-  ├── /api/v1/session      device credential → session (Rust only)
-  ├── /functions/v1/chat   streaming UI messages → Gemma
-  └── SQLite WAL + optional MCP + llama-server
+Fedora desktop                     Ubuntu server
+─────────────────                  ──────────────────────────────
+Tauri shell                        Deno backend  (:54322)
+  Rust + React webview               REST + SQLite
+  reads device credential            mints short session tokens
+         │                           │
+         │  SSH tunnel               │
+         └─ 127.0.0.1:54322 ─────────┘
+                                     │
+                                     ▼
+                                   llama-server (:8000)
+                                   Gemma 4 12B, n_ctx 16384
 ```
 
-### Credentials
+| Thing | This app | xsimon-agent (do not collide) |
+|-------|----------|-------------------------------|
+| Backend port | **54322** | 54321 |
+| Vite / Tauri dev | **8081** | 8080 |
+| Config | `~/.config/xsimon-prompt-generator/` | `~/.config/xsimon-agent/` |
+| Database | `~/.local/share/xsimon-prompt-generator/xsimon.db` | agent share dir |
 
-| Secret | Where it lives |
-|--------|----------------|
-| **Device credential** | `~/.config/xsimon-agent/device-token` on Fedora **and** Ubuntu (mode `600`). Read only by Rust (desktop) and the Deno backend. **Never** returned to or stored in the webview/JS. |
-| **Session token** | Short-lived; minted via `POST /api/v1/session` using the device credential. Webview uses only this for API and stream calls. |
+The webview never sees the long-lived device credential — only short session tokens
+from `POST /api/v1/session`.
 
-Generate once:
+## Getting started
+
+### 1. Device credential (both machines)
 
 ```bash
 node scripts/setup-device-credential.mjs
-# copy the same file to the other host, chmod 600
+# install the same file on Fedora and Ubuntu:
+#   ~/.config/xsimon-prompt-generator/device-token
+# chmod 600
 ```
 
-### Ubuntu backend
+### 2. llama-server on Ubuntu (port 8000)
+
+Gemma 4 12B GGUF via llama.cpp. Model id is discovered from `GET /v1/models`.
+
+```bash
+llama-server \
+  -m /path/to/gemma-4-12b-it-UD-Q4_K_XL.gguf \
+  --host 127.0.0.1 --port 8000 \
+  -c 16384 -ngl 99 --cache-type-k q8_0 --cache-type-v q8_0
+```
+
+(`--mmproj` is omitted so 16k context fits in ~12 GB VRAM.)
+
+### 3. Deno backend on Ubuntu (port 54322)
 
 ```bash
 cd backend
 cp .env.example .env.local
-# LM_STUDIO_BASE_URL, LM_STUDIO_MODEL, optional MCP_TOOLBELT_*
-# Device token: file or XSIMON_DEVICE_TOKEN
-npm run backend:serve   # from repo root
-# or: cd backend && deno task start
+# PORT=54322
+# LLAMA_SERVER_BASE_URL=http://127.0.0.1:8000/v1
+# device token file or XSIMON_DEVICE_TOKEN
 ```
 
-Database: `~/.local/share/xsimon-agent/xsimon.db` (override with `XSIMON_DB_PATH`).
+From repo root: `npm run backend:serve`  
+Or: `cd backend && deno task start`
 
-### Fedora desktop
+### 4. Fedora desktop
 
 ```bash
-ssh -N -L 127.0.0.1:54321:127.0.0.1:54321 agenntserver
-cp .env.example .env   # VITE_API_URL / VITE_FUNCTIONS_URL → http://127.0.0.1:54321
+# one-time build dependencies
+npm run fedora:setup          # scripts/fedora-setup.sh
+# or: bash scripts/fedora-setup.sh
+
+ssh -N -L 127.0.0.1:54322:127.0.0.1:54322 <ubuntu-host>
+
+cp .env.example .env          # VITE_API_URL / VITE_FUNCTIONS_URL → http://127.0.0.1:54322
 npm install
-npm run tauri:dev
+npm run tauri:dev             # WEBKIT_DISABLE_DMABUF_RENDERER=1
 ```
 
-App opens the workspace when a session can be minted (no cloud login).
+Packages: `npm run tauri:build` → deb / rpm / appimage.
 
-### Security notes (desktop)
+## Using the app
 
-- Tauri CSP restricts script/connect targets to self + local backend + Vite/ipc.
-- Backend CORS allows only localhost Vite ports and Tauri origins (no `*`).
-- Session tokens always include an accurate `expires_at`. On any **401**, the shell remints once via Rust and retries the request (no retry loops). Backend restart / webview reload recover without restarting the OS app.
-- REST filters, order, and body keys are allowlisted per resource (unknown identifiers → 400).
-- UI **Stop** aborts the client stream and calls `/api/v1/chat/cancel` so upstream Gemma generation is aborted (registered before MCP setup).
-- MCP: if `MCP_TOOLBELT_URL` is unset and no user MCP servers exist, the UI reports that tools are unavailable (no fake tools).
+1. Paste or dictate raw notes → **Build** (intent + compose).
+2. Edit any section; lock ones you do not want rewritten.
+3. **Suggest** for terminology/style proposals — accept or reject each.
+4. **Library** — search/tag saved prompts; **Copy clean** / **Export .md** give plain
+   markdown without UI chrome.
+5. **Stop** aborts the in-flight generation on the backend.
 
-### Desktop scripts
+## Useful commands
 
 | Command | Purpose |
 |---------|---------|
+| `npm run fedora:setup` | Install Fedora Tauri build deps |
 | `npm run backend:serve` | Start Deno backend |
-| `npm run functions:stop` | Stop backend processes |
-| `npm run tauri:dev` | Native desktop shell |
+| `npm run tauri:dev` | Run desktop shell |
+| `npm run tauri:build` | Build deb/rpm/appimage |
+| `npm run llama:server` | Check llama-server reachability |
 | `npm test` | Frontend unit tests |
-| `cd backend && deno task test` | Backend unit + contract tests |
+| `cd backend && deno task test` | Backend tests |
 
----
+## Further reading
 
-## CLI surface
-
-The `cli/**` tree is a separate product surface. This desktop refactor does **not** modify CLI code or its dependencies. Refer to files under `cli/` for CLI setup, commands, and documentation.
+- `docs/prompt-builder/` — product brief and phase decisions  
+- `docs/SETUP-GUIDE.md` — longer desktop setup / verify checklist  
+- `cli/` — separate CLI surface; not part of this desktop app

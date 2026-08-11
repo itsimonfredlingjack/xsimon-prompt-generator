@@ -1,5 +1,5 @@
 /**
- * Auth for the local xsimon backend.
+ * Auth for the local xsimon Prompt Generator backend.
  *
  * - Long-lived device credential: only accepted on POST /api/v1/session
  *   (exchanged by the Tauri/Rust shell). Never required in the webview.

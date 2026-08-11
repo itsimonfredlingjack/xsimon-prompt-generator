@@ -1,4 +1,4 @@
--- xsimon Agent local SQLite schema (single-user desktop)
+-- xsimon Prompt Generator local SQLite schema (single-user desktop)
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS schema_migrations (

@@ -38,7 +38,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setSession(null);
           setProfile(null);
           setBackendError(
-            "Device credential not found. Place the shared token at ~/.config/xsimon-agent/device-token (mode 600). The credential never enters the webview.",
+            "Device credential not found. Place the token at ~/.config/xsimon-prompt-generator/device-token (mode 600). The credential never enters the webview.",
           );
           return;
         }

@@ -4,7 +4,7 @@ import { authenticateRequest, unauthorizedResponse } from "../auth.ts";
 import { corsHeaders, jsonResponse } from "../cors.ts";
 import { getDb, newId, nowIso } from "../db.ts";
 import { LOCAL_USER_ID } from "../paths.ts";
-import { createLmStudioProvider } from "../lib/ai-gateway.ts";
+import { ensureLlamaRuntime } from "../lib/ai-gateway.ts";
 
 const BodySchema = z.object({
   threadId: z.string().uuid(),
@@ -40,18 +40,11 @@ export async function handleMemoryExtract(req: Request): Promise<Response> {
     }
     const { threadId, userText, assistantText } = parsed.data;
 
-    const lmStudioBase = Deno.env.get("LM_STUDIO_BASE_URL");
-    if (!lmStudioBase) {
-      return jsonResponse({ error: "LM_STUDIO_BASE_URL is required" }, 500);
-    }
-    const lmStudioModelId = Deno.env.get("LM_STUDIO_MODEL");
-    if (!lmStudioModelId) {
-      return jsonResponse({ error: "LM_STUDIO_MODEL is required" }, 500);
-    }
-    const lmStudio = createLmStudioProvider(lmStudioBase);
+    const rt = await ensureLlamaRuntime();
+    const llama = rt.chatModel();
 
     const { text } = await generateText({
-      model: lmStudio(lmStudioModelId),
+      model: llama,
       system: EXTRACT_PROMPT,
       prompt: `USER:\n${userText.slice(0, 2000)}\n\nASSISTANT:\n${assistantText.slice(0, 2000)}`,
     });

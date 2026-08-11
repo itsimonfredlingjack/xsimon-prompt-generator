@@ -1,6 +1,7 @@
-# Städa Windows efter migrering till openSUSE/Linux.
+# Legacy Windows cleanup after migrating to Linux.
 # Kör: pwsh -File scripts/cleanup-windows.ps1
 # Lägg till -WhatIf för torrkörning (visar bara vad som skulle tas bort).
+# Does not touch the living xsimon-agent install or its config/data dirs.
 
 param(
     [switch]$WhatIf,
@@ -12,17 +13,13 @@ $ErrorActionPreference = "Stop"
 $toRemove = @(
     "C:\Projects\AIplayground",
     "C:\Projects\rag",
-    "C:\Projects\agentic-devops-pipeline-v2",
-    "C:\Projects\xsimon-agent-app\mcps",
-    "C:\Projects\xsimon-agent-app\terminals",
-    "C:\Projects\xsimon-agent-app\XSIMON AGENT.zip"
+    "C:\Projects\agentic-devops-pipeline-v2"
 )
 
-Write-Host "=== xsimon Windows cleanup ===" -ForegroundColor Cyan
+Write-Host "=== xsimon Prompt Generator — Windows cleanup ===" -ForegroundColor Cyan
 Write-Host ""
-Write-Host "BEHALLS (tills Linux fungerar):" -ForegroundColor Yellow
-Write-Host "  C:\Projects\xsimon-agent-app\xsimon-agent\     (lokal kopia + .env)"
-Write-Host "  C:\Users\Simon\.lmstudio\gemma-toolbelt\       (tills klonad pa Linux)"
+Write-Host "BEHALLS:" -ForegroundColor Yellow
+Write-Host "  Living xsimon-agent install and its ~/.config / data equivalents"
 Write-Host ""
 Write-Host "TAS BORT:" -ForegroundColor Red
 foreach ($path in $toRemove) {
@@ -52,7 +49,4 @@ foreach ($path in $toRemove) {
 }
 
 Write-Host ""
-Write-Host "Klart. Nasta steg pa openSUSE:" -ForegroundColor Green
-Write-Host "  git clone https://github.com/itsimonfredlingjack/xsimon-agent.git"
-Write-Host "  git clone https://github.com/itsimonfredlingjack/gemma-toolbelt.git"
-Write-Host "  bash scripts/setup-opensuse.sh"
+Write-Host "Klart. On Linux use ~/Projects/xsimon-prompt-generator (see docs/SETUP-GUIDE.md)." -ForegroundColor Green

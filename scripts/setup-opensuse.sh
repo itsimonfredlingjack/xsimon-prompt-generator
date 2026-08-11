@@ -1,16 +1,14 @@
 #!/usr/bin/env bash
-# xsimon-agent — openSUSE setup helper (dual boot)
+# xsimon-prompt-generator — openSUSE setup helper (dual boot / Linux)
 # Kör: bash scripts/setup-opensuse.sh
+# GitHub remote for this product is not set yet — expects an existing checkout.
 
 set -euo pipefail
 
-PROJECTS="${HOME}/projects"
-XSIMON_DIR="${PROJECTS}/xsimon-agent"
-TOOLBELT_DIR="${PROJECTS}/gemma-toolbelt"
-XSIMON_REPO="https://github.com/itsimonfredlingjack/xsimon-agent.git"
-TOOLBELT_REPO="https://github.com/itsimonfredlingjack/gemma-toolbelt.git"
+PROJECTS="${HOME}/Projects"
+XPG_DIR="${PROJECTS}/xsimon-prompt-generator"
 
-echo "=== xsimon openSUSE setup ==="
+echo "=== xsimon Prompt Generator openSUSE setup ==="
 echo ""
 
 need_cmd() {
@@ -39,23 +37,13 @@ if [[ "$MISSING" -eq 1 ]]; then
   echo ""
 fi
 
-mkdir -p "${PROJECTS}"
-
-if [[ ! -d "${XSIMON_DIR}/.git" ]]; then
-  echo "--- Klonar xsimon-agent ---"
-  git clone "${XSIMON_REPO}" "${XSIMON_DIR}"
-else
-  echo "--- xsimon-agent finns redan, hoppar över clone ---"
+if [[ ! -d "${XPG_DIR}" ]]; then
+  echo "Saknar checkout: ${XPG_DIR}"
+  echo "Kopiera eller klona xsimon-prompt-generator dit först (ingen GitHub-remote är konfigurerad ännu)."
+  exit 1
 fi
 
-if [[ ! -d "${TOOLBELT_DIR}/.git" ]]; then
-  echo "--- Klonar gemma-toolbelt ---"
-  git clone "${TOOLBELT_REPO}" "${TOOLBELT_DIR}"
-else
-  echo "--- gemma-toolbelt finns redan, hoppar över clone ---"
-fi
-
-cd "${XSIMON_DIR}"
+cd "${XPG_DIR}"
 
 if [[ ! -f .env ]]; then
   cp .env.example .env
@@ -67,47 +55,15 @@ if [[ ! -f backend/.env.local ]]; then
   echo "[skapad] backend/.env.local från mall — REDIGERA"
 fi
 
-# Försök kopiera från monterad Windows-partition
-WIN_MOUNTS=(/run/media/"${USER}"/* /mnt/*)
-COPIED=0
-for pattern in "${WIN_MOUNTS[@]}"; do
-  for mount in $pattern; do
-    WIN_ENV="${mount}/Users/Simon/Projects/xsimon-agent-app/xsimon-agent/.env"
-    WIN_LOCAL="${mount}/Users/Simon/Projects/xsimon-agent-app/xsimon-agent/backend/.env.local"
-    if [[ -f "${WIN_ENV}" ]]; then
-      cp "${WIN_ENV}" .env
-      echo "[kopierad] .env från ${WIN_ENV}"
-      COPIED=1
-    fi
-    if [[ -f "${WIN_LOCAL}" ]]; then
-      cp "${WIN_LOCAL}" backend/.env.local
-      echo "[kopierad] .env.local från ${WIN_LOCAL}"
-      COPIED=1
-    fi
-  done
-done
-
-if [[ "$COPIED" -eq 0 ]]; then
-  echo "[info] Hittade inte Windows .env — fyll i manuellt (se docs/SETUP-GUIDE.md)"
-fi
-
-echo "--- npm install (xsimon-agent) ---"
+echo "--- npm install (xsimon-prompt-generator) ---"
 npm install
-
-echo "--- Python venv (gemma-toolbelt) ---"
-cd "${TOOLBELT_DIR}"
-if [[ ! -d .venv ]]; then
-  python3 -m venv .venv
-fi
-# shellcheck disable=SC1091
-source .venv/bin/activate
-pip install -r requirements.txt
 
 echo ""
 echo "=== Klart ==="
 echo "Nästa steg:"
-echo "  1. Starta LM Studio, ladda Gemma 12B, server :1234"
-echo "  2. cd ${TOOLBELT_DIR} && source .venv/bin/activate && python server.py --http 8000"
-echo "  3. cd ${XSIMON_DIR} && npm run dev:stack"
+echo "  1. På Ubuntu: llama-server redan på :8000 (starta inte om utan att fråga)"
+echo "  2. node scripts/setup-device-credential.mjs  # kopiera filen till Ubuntu"
+echo "  3. npm run backend:serve   # :54322"
+echo "  4. npm run tauri:dev       # Vite :8081"
 echo ""
-echo "Full guide: ${XSIMON_DIR}/docs/SETUP-GUIDE.md"
+echo "Full guide: ${XPG_DIR}/docs/SETUP-GUIDE.md"

@@ -1,37 +1,26 @@
 #!/usr/bin/env bash
+# Local Fedora helper: backend (via tunnel or local) + Vite for Prompt Generator.
+# llama-server stays on Ubuntu — this script does not start or restart it.
 set -euo pipefail
-XSIMON="${HOME}/Projects/xsimon-agent"
-TOOLBELT="${HOME}/projects/gemma-toolbelt"
-LMS="${HOME}/.lmstudio/bin/lms"
-LOG_DIR="${HOME}/.local/share/xsimon/logs"
+ROOT="${HOME}/Projects/xsimon-prompt-generator"
+LOG_DIR="${HOME}/.local/share/xsimon-prompt-generator/logs"
 mkdir -p "${LOG_DIR}"
-log() { echo "[xsimon] $*"; }
-start_lm() {
-  if curl -sf http://127.0.0.1:1234/v1/models >/dev/null 2>&1; then log "LM Studio :1234 ok"; return; fi
-  log "Starting LM Studio :1234"; "${LMS}" server start -p 1234 --cors
-}
-start_toolbelt() {
-  if ss -tln | grep -q ':8010 '; then log "toolbelt :8010 ok"; return; fi
-  log "Starting toolbelt :8010"
-  cd "${TOOLBELT}" && source .venv/bin/activate
-  export GEMMA_API_BASE=http://localhost:1234/v1 GEMMA_MODEL=google/gemma-4-12b-qat
-  export GEMMA_PROJECT_ROOT="${HOME}/Projects" GEMMA_ALLOWED_ROOTS="${HOME}"
-  nohup python server.py --http 8010 >>"${LOG_DIR}/toolbelt.log" 2>&1 &
-  sleep 1
-}
+log() { echo "[xsimon-prompt-generator] $*"; }
+
 start_functions() {
-  cd "${XSIMON}"
-  if ss -tln | grep -q ':54321 '; then log "functions :54321 ok"; return; fi
-  log "Starting functions :54321"
-  nohup npm run backend:serve >>"${LOG_DIR}/functions.log" 2>&1 &
+  cd "${ROOT}"
+  if ss -tln | grep -q ':54322 '; then log "backend :54322 ok"; return; fi
+  log "Starting backend :54322"
+  nohup npm run backend:serve >>"${LOG_DIR}/backend.log" 2>&1 &
   sleep 3
 }
 start_vite() {
-  if curl -sf -o /dev/null http://127.0.0.1:8080/ 2>/dev/null; then log "vite :8080 ok"; return; fi
-  log "Starting vite :8080"
-  cd "${XSIMON}"; nohup npm run dev >>"${LOG_DIR}/vite.log" 2>&1 &
+  if curl -sf -o /dev/null http://127.0.0.1:8081/ 2>/dev/null; then log "vite :8081 ok"; return; fi
+  log "Starting vite :8081"
+  cd "${ROOT}"; nohup npm run dev >>"${LOG_DIR}/vite.log" 2>&1 &
   sleep 2
 }
-start_lm; start_toolbelt; start_functions; start_vite
-log "Open http://localhost:8080"
+start_functions; start_vite
+log "Open http://localhost:8081 (or npm run tauri:dev)"
+log "Tunnel (Fedora): ssh -N -L 127.0.0.1:54322:127.0.0.1:54322 agenntserver"
 log "Logs: ${LOG_DIR}"

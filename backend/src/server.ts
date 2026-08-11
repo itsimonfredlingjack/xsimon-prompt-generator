@@ -1,5 +1,5 @@
 /**
- * xsimon Agent local backend
+ * xsimon Prompt Generator local backend
  * Fedora Tauri → SSH tunnel → this server → SQLite + Gemma + MCP
  */
 
@@ -22,10 +22,12 @@ import { handleMcpTest } from "./handlers/mcp-test.ts";
 import { handlePlanDecision } from "./handlers/plan-decision.ts";
 import { handleStorageWatch } from "./handlers/storage-watch.ts";
 import { handleToolApproval } from "./handlers/tool-approval.ts";
+import { handlePromptRefine } from "./handlers/prompt-refine.ts";
 import { handleTranscribe } from "./handlers/transcribe.ts";
 import { abortGeneration, abortThreadGenerations } from "./abort-registry.ts";
 import { databasePath, deviceTokenPath } from "./paths.ts";
 import { authenticateRequest } from "./auth.ts";
+import { getLlamaRuntime, initLlamaRuntime } from "./lib/ai-gateway.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const backendRoot = join(__dirname, "..");
@@ -54,14 +56,26 @@ function loadEnvFile(path: string) {
 loadEnvFile(join(backendRoot, ".env.local"));
 loadEnvFile(join(backendRoot, ".env"));
 
-const PORT = Number(Deno.env.get("PORT") ?? 54321);
+const PORT = Number(Deno.env.get("PORT") ?? 54322);
 const HOST = Deno.env.get("HOST") ?? "127.0.0.1";
 
 getDb();
 const tokenConfigured = !!loadDeviceToken();
 if (!tokenConfigured) {
   console.warn(
-    `[xsimon-backend] WARNING: device token not configured (expected env XSIMON_DEVICE_TOKEN or file ${deviceTokenPath()})`,
+    `[xsimon-prompt-generator] WARNING: device token not configured (expected env XSIMON_DEVICE_TOKEN or file ${deviceTokenPath()})`,
+  );
+}
+
+try {
+  const rt = await initLlamaRuntime();
+  console.log(
+    `[xsimon-prompt-generator] llama-server model=${rt.model.modelId} n_ctx=${rt.model.nCtx}`,
+  );
+} catch (err) {
+  console.warn(
+    `[xsimon-prompt-generator] WARNING: llama-server discovery failed at startup — will retry on first use:`,
+    err instanceof Error ? err.message : err,
   );
 }
 
@@ -70,6 +84,7 @@ const functionHandlers: Record<string, (req: Request) => Promise<Response>> = {
   "memory-extract": handleMemoryExtract,
   "mcp-test": handleMcpTest,
   "plan-decision": handlePlanDecision,
+  "prompt-refine": handlePromptRefine,
   "storage-watch": handleStorageWatch,
   "tool-approval": handleToolApproval,
   transcribe: handleTranscribe,
@@ -141,6 +156,7 @@ async function handleStatus(req: Request): Promise<Response> {
   const auth = authenticateRequest(req);
   if (!auth.ok) return unauthorizedResponse(cors, auth.status, auth.error);
   const toolbeltUrl = Deno.env.get("MCP_TOOLBELT_URL")?.trim() ?? "";
+  const rt = getLlamaRuntime();
   return jsonResponseFor(req, {
     ok: true,
     userId: auth.userId,
@@ -149,16 +165,18 @@ async function handleStatus(req: Request): Promise<Response> {
       toolbeltName: Deno.env.get("MCP_TOOLBELT_NAME") ?? "toolbelt",
     },
     lm: {
-      baseUrlConfigured: !!(Deno.env.get("LM_STUDIO_BASE_URL")?.trim()),
-      model: Deno.env.get("LM_STUDIO_MODEL") ?? null,
+      baseUrlConfigured: !!(Deno.env.get("LLAMA_SERVER_BASE_URL")?.trim()),
+      model: rt?.model.modelId ?? Deno.env.get("LLAMA_SERVER_MODEL") ?? null,
+      nCtx: rt?.model.nCtx ?? null,
+      discovered: !!rt,
     },
   });
 }
 
-console.log(`[xsimon-backend] listening on http://${HOST}:${PORT}`);
-console.log(`[xsimon-backend] database: ${databasePath()}`);
-console.log(`[xsimon-backend] device token configured: ${tokenConfigured}`);
-console.log(`[xsimon-backend] API: /api/v1/*  functions: /functions/v1/*`);
+console.log(`[xsimon-prompt-generator] listening on http://${HOST}:${PORT}`);
+console.log(`[xsimon-prompt-generator] database: ${databasePath()}`);
+console.log(`[xsimon-prompt-generator] device token configured: ${tokenConfigured}`);
+console.log(`[xsimon-prompt-generator] API: /api/v1/*  functions: /functions/v1/*`);
 
 Deno.serve({ port: PORT, hostname: HOST }, async (req) => {
   const url = new URL(req.url);
@@ -180,7 +198,7 @@ Deno.serve({ port: PORT, hostname: HOST }, async (req) => {
         req,
         jsonResponseFor(req, {
           ok: true,
-          service: "xsimon-backend",
+          service: "xsimon-prompt-generator",
           authConfigured: tokenConfigured,
         }),
       );

@@ -135,7 +135,7 @@ describe("session 401 remint + single retry", () => {
     clearDeviceTokenCache();
     await getSessionToken(true);
 
-    const res = await authenticatedFetch("http://127.0.0.1:54321/functions/v1/chat", {
+    const res = await authenticatedFetch("http://127.0.0.1:54322/functions/v1/chat", {
       method: "POST",
       headers: { Authorization: "Bearer tok-1", "Content-Type": "application/json" },
       body: JSON.stringify({ messages: [] }),

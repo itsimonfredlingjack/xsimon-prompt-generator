@@ -1,469 +1,415 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
-import { Switch } from "@/components/ui/switch";
-import { api } from "@/lib/api";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { useAuth } from "@/contexts/AuthContext";
-import { useToast } from "@/hooks/use-toast";
-import { SKILLS_CATALOG, type CatalogSkill } from "@/lib/skills-catalog";
-import { Plus, Trash2, Loader2, CheckCircle2, XCircle, RefreshCw, Sparkles, Server, Store } from "lucide-react";
+import {
+  deletePrompt,
+  getPromptVersion,
+  listPrompts,
+  listPromptVersions,
+  patchPrompt,
+} from "@/lib/prompt-api";
+import {
+  slugifyFilename,
+  toCleanPromptText,
+  type PromptRecord,
+  type PromptSections,
+  type PromptVersion,
+} from "@/lib/prompt-types";
 import { cn } from "@/lib/utils";
-import { invokeFunction } from "@/lib/functions";
+import {
+  Copy,
+  Download,
+  FolderOpen,
+  Loader2,
+  Search,
+  Trash2,
+} from "lucide-react";
+import { toast } from "sonner";
 
-type Skill = {
-  id: string;
-  name: string;
-  description: string;
-  system_prompt: string;
-  tags: string[];
-  enabled: boolean;
-  source: string;
+export type LibrarySelectPayload = {
+  prompt: PromptRecord;
+  version: PromptVersion | null;
 };
 
-type McpServer = {
-  id: string;
-  name: string;
-  url: string;
-  enabled: boolean;
-  status: string;
-  status_message: string | null;
-  tool_count: number;
-  tool_names: string[];
-  last_checked_at: string | null;
-};
+export function LibraryDialog({
+  open,
+  onOpenChange,
+  onSelectPrompt,
+}: {
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+  onSelectPrompt?: (payload: LibrarySelectPayload) => void;
+}) {
+  const { user } = useAuth();
+  const [prompts, setPrompts] = useState<PromptRecord[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [query, setQuery] = useState("");
+  const [tagFilter, setTagFilter] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [version, setVersion] = useState<PromptVersion | null>(null);
+  const [versionLoading, setVersionLoading] = useState(false);
+  const [tagsDraft, setTagsDraft] = useState("");
+  const [savingTags, setSavingTags] = useState(false);
 
-export function LibraryDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v: boolean) => void }) {
+  const load = async () => {
+    setLoading(true);
+    try {
+      const rows = await listPrompts();
+      setPrompts(rows);
+      if (selectedId && !rows.some((p) => p.id === selectedId)) {
+        setSelectedId(null);
+        setVersion(null);
+      }
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Failed to load library");
+      setPrompts([]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!open || !user) return;
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reload only when dialog opens for this user
+  }, [open, user]);
+
+  const allTags = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of prompts) {
+      for (const t of p.tags ?? []) set.add(t);
+    }
+    return [...set].sort((a, b) => a.localeCompare(b));
+  }, [prompts]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return prompts.filter((p) => {
+      if (tagFilter && !(p.tags ?? []).includes(tagFilter)) return false;
+      if (!q) return true;
+      const hay = `${p.title} ${(p.tags ?? []).join(" ")}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [prompts, query, tagFilter]);
+
+  const selected = prompts.find((p) => p.id === selectedId) ?? null;
+
+  useEffect(() => {
+    if (!selected) {
+      setVersion(null);
+      setTagsDraft("");
+      return;
+    }
+    setTagsDraft((selected.tags ?? []).join(", "));
+    let cancelled = false;
+    setVersionLoading(true);
+    (async () => {
+      try {
+        let v: PromptVersion | null = null;
+        if (selected.current_version_id) {
+          v = await getPromptVersion(selected.current_version_id);
+        }
+        if (!v) {
+          const versions = await listPromptVersions(selected.id);
+          v = versions[0] ?? null;
+        }
+        if (!cancelled) setVersion(v);
+      } catch {
+        if (!cancelled) setVersion(null);
+      } finally {
+        if (!cancelled) setVersionLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [selected]);
+
+  const cleanText = useMemo(() => {
+    if (!version) return "";
+    return toCleanPromptText(
+      version.sections as PromptSections,
+      version.built_prompt,
+    );
+  }, [version]);
+
+  const copyClean = async () => {
+    if (!cleanText) {
+      toast.error("Nothing to copy — build a prompt first");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(cleanText);
+      toast.success("Copied clean prompt text");
+    } catch {
+      toast.error("Clipboard unavailable");
+    }
+  };
+
+  const exportFile = () => {
+    if (!selected || !cleanText) {
+      toast.error("Nothing to export");
+      return;
+    }
+    const blob = new Blob([cleanText], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${slugifyFilename(selected.title)}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast.success("Exported markdown file");
+  };
+
+  const saveTags = async () => {
+    if (!selected) return;
+    const tags = tagsDraft
+      .split(",")
+      .map((t) => t.trim())
+      .filter(Boolean);
+    setSavingTags(true);
+    try {
+      const updated = await patchPrompt(selected.id, { tags });
+      setPrompts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      toast.success("Tags saved");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not save tags");
+    } finally {
+      setSavingTags(false);
+    }
+  };
+
+  const remove = async (p: PromptRecord) => {
+    if (!window.confirm(`Delete “${p.title}”? Versions are removed too.`)) return;
+    try {
+      await deletePrompt(p.id);
+      setPrompts((prev) => prev.filter((x) => x.id !== p.id));
+      if (selectedId === p.id) {
+        setSelectedId(null);
+        setVersion(null);
+      }
+      toast.success("Deleted");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Delete failed");
+    }
+  };
+
+  const openInBuilder = () => {
+    if (!selected) return;
+    onSelectPrompt?.({ prompt: selected, version });
+    onOpenChange(false);
+  };
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-4xl bg-chat-panel border-chat-border text-chat-text p-0 max-h-[85vh] overflow-hidden flex flex-col">
-        <DialogHeader className="px-6 pt-6 pb-4 border-b border-chat-border">
-          <DialogTitle className="text-base font-semibold tracking-tight flex items-center gap-2">
-            <div className="w-5 h-5 bg-chat-accent rounded-sm flex items-center justify-center">
-              <span className="text-[9px] font-bold text-black">XS</span>
-            </div>
-            Library
+      <DialogContent className="flex max-h-[85vh] max-w-4xl flex-col overflow-hidden border-border bg-card p-0 text-foreground">
+        <DialogHeader className="border-b border-border px-6 pb-4 pt-6">
+          <DialogTitle className="flex items-center gap-2 text-base font-semibold tracking-tight">
+            <FolderOpen className="h-4 w-4 text-primary" />
+            Prompt library
           </DialogTitle>
         </DialogHeader>
-        <Tabs defaultValue="skills" className="flex-1 flex flex-col overflow-hidden">
-          <TabsList className="bg-transparent border-b border-chat-border rounded-none h-11 px-6 justify-start gap-2 shrink-0">
-            <TabTrig value="skills" icon={<Sparkles className="w-3.5 h-3.5" />}>Skills</TabTrig>
-            <TabTrig value="mcp" icon={<Server className="w-3.5 h-3.5" />}>MCP Servers</TabTrig>
-            <TabTrig value="market" icon={<Store className="w-3.5 h-3.5" />}>Marketplace</TabTrig>
-          </TabsList>
-          <div className="flex-1 overflow-y-auto">
-            <TabsContent value="skills" className="m-0 p-6"><SkillsPanel /></TabsContent>
-            <TabsContent value="mcp" className="m-0 p-6"><McpPanel /></TabsContent>
-            <TabsContent value="market" className="m-0 p-6"><MarketPanel /></TabsContent>
-          </div>
-        </Tabs>
-      </DialogContent>
-    </Dialog>
-  );
-}
 
-function TabTrig({ value, icon, children }: unknown) {
-  return (
-    <TabsTrigger
-      value={value}
-      className="data-[state=active]:bg-chat-border data-[state=active]:text-white data-[state=active]:shadow-none text-zinc-500 text-xs font-mono uppercase tracking-wider gap-1.5 rounded-md px-3"
-    >
-      {icon}{children}
-    </TabsTrigger>
-  );
-}
+        <div className="flex min-h-0 flex-1 flex-col gap-3 px-6 py-4 md:flex-row">
+          <div className="flex min-h-0 w-full flex-col md:w-[42%]">
+            <div className="relative mb-2">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search title or tags…"
+                className="h-9 bg-background pl-8 text-sm"
+                aria-label="Search saved prompts"
+              />
+            </div>
 
-/* ----------------------------- Skills ----------------------------- */
-
-function SkillsPanel() {
-  const { user } = useAuth();
-  const { toast } = useToast();
-  const [skills, setSkills] = useState<Skill[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [editing, setEditing] = useState<Skill | null>(null);
-  const [creating, setCreating] = useState(false);
-
-  const load = async () => {
-    setLoading(true);
-    const data = await api.get<unknown[]>("skills", { order: "created_at.desc" });
-    setSkills((data as unknown) ?? []);
-    setLoading(false);
-  };
-  useEffect(() => { if (user) load(); }, [user]);
-
-  const toggleEnabled = async (s: Skill, enabled: boolean) => {
-    await api.patch(`skills/${s.id}`, { enabled });
-    setSkills((prev) => prev.map((x) => x.id === s.id ? { ...x, enabled } : x));
-  };
-
-  const remove = async (s: Skill) => {
-    await api.delete(`skills/${s.id}`);
-    setSkills((prev) => prev.filter((x) => x.id !== s.id));
-  };
-
-  const installCatalog = async (c: CatalogSkill) => {
-    if (!user) return;
-    try {
-      await api.post("skills", {
-        name: c.name,
-        description: c.description,
-        system_prompt: c.system_prompt,
-        tags: c.tags,
-        enabled: true,
-        source: `catalog:${c.slug}`,
-      });
-    } catch (e: unknown) {
-      toast({ title: "Install failed", description: (e instanceof Error ? e.message : String(e)), variant: "destructive" });
-      return;
-    }
-    toast({ title: `Installed ${c.name}` });
-    load();
-  };
-
-  const installedSlugs = new Set(skills.map((s) => s.source.startsWith("catalog:") ? s.source.slice(8) : null).filter(Boolean));
-
-  return (
-    <div className="space-y-8">
-      <section>
-        <SectionHeader title="Your skills" sub={`${skills.length} installed`}>
-          <Button size="sm" onClick={() => setCreating(true)} className="bg-chat-accent text-black hover:bg-[#ff7a55]">
-            <Plus className="w-3.5 h-3.5 mr-1" /> New skill
-          </Button>
-        </SectionHeader>
-        {loading ? <Loader /> : skills.length === 0 ? (
-          <Empty text="No skills yet. Install one from the catalog below or create your own." />
-        ) : (
-          <div className="space-y-2">
-            {skills.map((s) => (
-              <div key={s.id} className="border border-chat-border rounded-lg p-4 bg-chat-bg/40 flex items-start gap-4">
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2 mb-1">
-                    <h3 className="text-sm font-medium">{s.name}</h3>
-                    {s.tags.map((t) => (
-                      <span key={t} className="text-[10px] font-mono uppercase tracking-wider px-1.5 py-0.5 bg-chat-border rounded text-zinc-500">{t}</span>
-                    ))}
-                  </div>
-                  <p className="text-xs text-zinc-500 leading-relaxed">{s.description}</p>
-                </div>
-                <div className="flex items-center gap-3 shrink-0">
-                  <Switch checked={s.enabled} onCheckedChange={(v) => toggleEnabled(s, v)} />
-                  <button onClick={() => setEditing(s)} className="text-[11px] uppercase tracking-wider text-zinc-500 hover:text-white">Edit</button>
-                  <button onClick={() => remove(s)} className="text-zinc-600 hover:text-red-400"><Trash2 className="w-3.5 h-3.5" /></button>
-                </div>
+            {allTags.length > 0 && (
+              <div className="mb-2 flex flex-wrap gap-1">
+                <TagChip
+                  label="All"
+                  active={tagFilter === null}
+                  onClick={() => setTagFilter(null)}
+                />
+                {allTags.map((t) => (
+                  <TagChip
+                    key={t}
+                    label={t}
+                    active={tagFilter === t}
+                    onClick={() => setTagFilter(tagFilter === t ? null : t)}
+                  />
+                ))}
               </div>
-            ))}
-          </div>
-        )}
-      </section>
+            )}
 
-      <section>
-        <SectionHeader title="Catalog" sub="One-click install" />
-        <div className="grid sm:grid-cols-2 gap-2">
-          {SKILLS_CATALOG.map((c) => {
-            const installed = installedSlugs.has(c.slug);
-            return (
-              <div key={c.slug} className="border border-chat-border rounded-lg p-4 bg-chat-bg/40">
-                <div className="flex items-center justify-between mb-1">
-                  <h3 className="text-sm font-medium">{c.name}</h3>
+            <ScrollArea className="min-h-[14rem] flex-1 rounded-md border border-border">
+              {loading ? (
+                <div className="flex justify-center py-10 text-muted-foreground">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                </div>
+              ) : filtered.length === 0 ? (
+                <p className="px-4 py-8 text-center text-xs text-muted-foreground">
+                  {prompts.length === 0
+                    ? "No saved prompts yet. Build one in the workspace first."
+                    : "No matches for this search."}
+                </p>
+              ) : (
+                <ul className="divide-y divide-border">
+                  {filtered.map((p) => (
+                    <li key={p.id}>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedId(p.id)}
+                        className={cn(
+                          "flex w-full flex-col gap-1 px-3 py-2.5 text-left transition-colors",
+                          selectedId === p.id
+                            ? "bg-secondary/80"
+                            : "hover:bg-secondary/50",
+                        )}
+                      >
+                        <span className="truncate text-sm font-medium">{p.title}</span>
+                        <span className="flex flex-wrap items-center gap-1">
+                          {(p.tags ?? []).map((t) => (
+                            <span
+                              key={t}
+                              className="rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase tracking-wider text-muted-foreground"
+                            >
+                              {t}
+                            </span>
+                          ))}
+                          <span className="ml-auto text-[10px] text-muted-foreground">
+                            {new Date(p.updated_at).toLocaleDateString()}
+                          </span>
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </ScrollArea>
+          </div>
+
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col rounded-md border border-border bg-background/40">
+            {!selected ? (
+              <p className="m-auto px-6 py-10 text-center text-xs text-muted-foreground">
+                Select a prompt to preview, copy, export, or open in the builder.
+              </p>
+            ) : (
+              <>
+                <div className="border-b border-border px-4 py-3">
+                  <h3 className="truncate text-sm font-medium">{selected.title}</h3>
+                  <p className="mt-0.5 text-[11px] text-muted-foreground">
+                    Updated {new Date(selected.updated_at).toLocaleString()}
+                    {version ? ` · v${version.version_number}` : ""}
+                  </p>
+                  <div className="mt-3 flex flex-wrap items-end gap-2">
+                    <label className="min-w-[12rem] flex-1">
+                      <span className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                        Tags
+                      </span>
+                      <Input
+                        value={tagsDraft}
+                        onChange={(e) => setTagsDraft(e.target.value)}
+                        placeholder="code, visual-design"
+                        className="h-8 bg-card text-xs"
+                      />
+                    </label>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={savingTags}
+                      onClick={() => void saveTags()}
+                    >
+                      {savingTags ? (
+                        <Loader2 className="mr-1.5 h-3 w-3 animate-spin" />
+                      ) : null}
+                      Save tags
+                    </Button>
+                  </div>
+                </div>
+
+                <ScrollArea className="min-h-[10rem] flex-1 px-4 py-3">
+                  {versionLoading ? (
+                    <div className="flex justify-center py-8 text-muted-foreground">
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    </div>
+                  ) : cleanText ? (
+                    <pre className="pb-mono whitespace-pre-wrap text-[12px] leading-relaxed text-foreground/90">
+                      {cleanText}
+                    </pre>
+                  ) : (
+                    <p className="text-xs text-muted-foreground">
+                      No built prompt stored for this entry yet.
+                    </p>
+                  )}
+                </ScrollArea>
+
+                <div className="flex flex-wrap gap-2 border-t border-border px-4 py-3">
                   <Button
                     size="sm"
-                    variant={installed ? "secondary" : "outline"}
-                    disabled={installed}
-                    onClick={() => installCatalog(c)}
-                    className="h-7 text-[11px] uppercase tracking-wider"
+                    variant="secondary"
+                    disabled={!cleanText}
+                    onClick={() => void copyClean()}
                   >
-                    {installed ? "Installed" : "Install"}
+                    <Copy className="mr-1.5 h-3.5 w-3.5" />
+                    Copy clean
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!cleanText}
+                    onClick={exportFile}
+                  >
+                    <Download className="mr-1.5 h-3.5 w-3.5" />
+                    Export .md
+                  </Button>
+                  {onSelectPrompt && (
+                    <Button size="sm" onClick={openInBuilder}>
+                      Open in builder
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="ml-auto text-red-400/90 hover:text-red-300"
+                    onClick={() => void remove(selected)}
+                  >
+                    <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+                    Delete
                   </Button>
                 </div>
-                <p className="text-xs text-zinc-500 leading-relaxed mb-2">{c.description}</p>
-                <div className="flex gap-1">
-                  {c.tags.map((t) => (
-                    <span key={t} className="text-[10px] font-mono uppercase tracking-wider px-1.5 py-0.5 bg-chat-border rounded text-zinc-500">{t}</span>
-                  ))}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </section>
-
-      {(creating || editing) && (
-        <SkillEditor
-          skill={editing}
-          onClose={() => { setCreating(false); setEditing(null); }}
-          onSaved={() => { setCreating(false); setEditing(null); load(); }}
-        />
-      )}
-    </div>
-  );
-}
-
-function SkillEditor({ skill, onClose, onSaved }: { skill: Skill | null; onClose: () => void; onSaved: () => void }) {
-  const { user } = useAuth();
-  const { toast } = useToast();
-  const [name, setName] = useState(skill?.name ?? "");
-  const [description, setDescription] = useState(skill?.description ?? "");
-  const [systemPrompt, setSystemPrompt] = useState(skill?.system_prompt ?? "");
-  const [tagsInput, setTagsInput] = useState(skill?.tags.join(", ") ?? "");
-  const [saving, setSaving] = useState(false);
-
-  const save = async () => {
-    if (!user || !name.trim() || !systemPrompt.trim()) {
-      toast({ title: "Name and system prompt are required", variant: "destructive" });
-      return;
-    }
-    setSaving(true);
-    const tags = tagsInput.split(",").map((t) => t.trim()).filter(Boolean);
-    const payload = { name: name.trim(), description: description.trim(), system_prompt: systemPrompt, tags };
-    try {
-      if (skill) await api.patch(`skills/${skill.id}`, payload);
-      else await api.post("skills", { ...payload, source: "user" });
-    } catch (e: unknown) {
-      setSaving(false);
-      toast({ title: "Save failed", description: (e instanceof Error ? e.message : String(e)), variant: "destructive" });
-      return;
-    }
-    setSaving(false);
-    onSaved();
-  };
-
-  return (
-    <Dialog open onOpenChange={onClose}>
-      <DialogContent className="max-w-xl bg-chat-panel border-chat-border text-chat-text">
-        <DialogHeader>
-          <DialogTitle className="text-sm">{skill ? "Edit skill" : "New skill"}</DialogTitle>
-        </DialogHeader>
-        <div className="space-y-3">
-          <Field label="Name"><Input value={name} onChange={(e) => setName(e.target.value)} className="bg-chat-bg border-chat-border" /></Field>
-          <Field label="Description"><Input value={description} onChange={(e) => setDescription(e.target.value)} className="bg-chat-bg border-chat-border" /></Field>
-          <Field label="Tags (comma-separated)"><Input value={tagsInput} onChange={(e) => setTagsInput(e.target.value)} className="bg-chat-bg border-chat-border" /></Field>
-          <Field label="System prompt">
-            <Textarea value={systemPrompt} onChange={(e) => setSystemPrompt(e.target.value)} rows={8} className="bg-chat-bg border-chat-border font-mono text-xs" />
-          </Field>
-        </div>
-        <div className="flex justify-end gap-2 mt-4">
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button disabled={saving} onClick={save} className="bg-chat-accent text-black hover:bg-[#ff7a55]">
-            {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : "Save"}
-          </Button>
+              </>
+            )}
+          </div>
         </div>
       </DialogContent>
     </Dialog>
   );
 }
 
-/* ----------------------------- MCP Servers ----------------------------- */
-
-function McpPanel() {
-  const { user } = useAuth();
-  const { toast } = useToast();
-  const [servers, setServers] = useState<McpServer[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [adding, setAdding] = useState(false);
-  const [toolbeltConfigured, setToolbeltConfigured] = useState<boolean | null>(null);
-
-  const load = async () => {
-    setLoading(true);
-    try {
-      const [data, status] = await Promise.all([
-        api.get<unknown[]>("mcp_servers", { order: "created_at.desc" }),
-        api.get<{ mcp?: { toolbeltConfigured?: boolean } }>("status").catch(() => null),
-      ]);
-      setServers((data as unknown) ?? []);
-      setToolbeltConfigured(status?.mcp?.toolbeltConfigured ?? false);
-    } catch {
-      setServers([]);
-      setToolbeltConfigured(false);
-    }
-    setLoading(false);
-  };
-  useEffect(() => { if (user) load(); }, [user]);
-
-  const toggleEnabled = async (s: McpServer, enabled: boolean) => {
-    await api.patch(`mcp_servers/${s.id}`, { enabled });
-    setServers((prev) => prev.map((x) => x.id === s.id ? { ...x, enabled } : x));
-  };
-
-  const remove = async (s: McpServer) => {
-    await api.delete(`mcp_servers/${s.id}`);
-    setServers((prev) => prev.filter((x) => x.id !== s.id));
-  };
-
-  const test = async (s: McpServer) => {
-    const { data, error } = await invokeFunction("mcp-test", {
-      body: { id: s.id, url: s.url },
-    });
-    if (error) { toast({ title: "Test failed", description: error.message, variant: "destructive" }); return; }
-    const result = data as { ok?: boolean; tool_count?: number; error?: string };
-    if (result?.ok) toast({ title: `${s.name}: ${result.tool_count} tools` });
-    else toast({ title: `${s.name} failed`, description: result?.error, variant: "destructive" });
-    load();
-  };
-
+function TagChip({
+  label,
+  active,
+  onClick,
+}: {
+  label: string;
+  active: boolean;
+  onClick: () => void;
+}) {
   return (
-    <div className="space-y-6">
-      <SectionHeader title="MCP servers" sub={`${servers.length} configured`}>
-        <Button size="sm" onClick={() => setAdding(true)} className="bg-chat-accent text-black hover:bg-[#ff7a55]">
-          <Plus className="w-3.5 h-3.5 mr-1" /> Add server
-        </Button>
-      </SectionHeader>
-
-      {toolbeltConfigured === false && (
-        <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-200/90">
-          Built-in Gemma Toolbelt is <span className="font-semibold">not configured</span> on the Ubuntu backend
-          (`MCP_TOOLBELT_URL` empty). No fake tools are injected. Configure the toolbelt env or add a real MCP server below.
-        </div>
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        "rounded px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider transition-colors",
+        active
+          ? "bg-primary/20 text-primary"
+          : "bg-muted text-muted-foreground hover:text-foreground",
       )}
-
-      {loading ? <Loader /> : servers.length === 0 ? (
-        <Empty text="No MCP servers configured. The agent will not show placeholder MCP tools until a real server is added or MCP_TOOLBELT_URL is set on Ubuntu." />
-      ) : (
-        <div className="space-y-2">
-          {servers.map((s) => (
-            <div key={s.id} className="border border-chat-border rounded-lg p-4 bg-chat-bg/40">
-              <div className="flex items-start gap-4">
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2 mb-1">
-                    <h3 className="text-sm font-medium truncate">{s.name}</h3>
-                    <StatusPill status={s.status} />
-                    {s.tool_count > 0 && (
-                      <span className="text-[10px] font-mono uppercase tracking-wider px-1.5 py-0.5 bg-chat-border rounded text-zinc-400">
-                        {s.tool_count} tools
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-xs text-zinc-500 font-mono truncate">{s.url}</p>
-                  {s.status_message && (
-                    <p className="text-xs text-red-400/80 mt-1 font-mono">{s.status_message}</p>
-                  )}
-                </div>
-                <div className="flex items-center gap-3 shrink-0">
-                  <Switch checked={s.enabled} onCheckedChange={(v) => toggleEnabled(s, v)} />
-                  <button onClick={() => test(s)} className="text-zinc-500 hover:text-white" title="Re-test"><RefreshCw className="w-3.5 h-3.5" /></button>
-                  <button onClick={() => remove(s)} className="text-zinc-600 hover:text-red-400"><Trash2 className="w-3.5 h-3.5" /></button>
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {adding && <McpEditor onClose={() => setAdding(false)} onSaved={() => { setAdding(false); load(); }} />}
-    </div>
+    >
+      {label}
+    </button>
   );
-}
-
-function McpEditor({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
-  const { user } = useAuth();
-  const { toast } = useToast();
-  const [name, setName] = useState("");
-  const [url, setUrl] = useState("https://");
-  const [token, setToken] = useState("");
-  const [saving, setSaving] = useState(false);
-
-  const save = async () => {
-    if (!user || !name.trim() || !url.startsWith("https://")) {
-      toast({ title: "Name and https URL are required", variant: "destructive" });
-      return;
-    }
-    setSaving(true);
-    let inserted: unknown;
-    try {
-      inserted = await api.post("mcp_servers", {
-        name: name.trim(), url: url.trim(), bearer_token: token.trim() || null, enabled: true,
-      });
-    } catch (e: unknown) {
-      setSaving(false);
-      toast({ title: "Save failed", description: (e instanceof Error ? e.message : String(e)), variant: "destructive" });
-      return;
-    }
-
-    const { data } = await invokeFunction("mcp-test", {
-      body: { id: inserted.id, url: url.trim(), bearer_token: token.trim() || null },
-    });
-    setSaving(false);
-    const result = data as { ok?: boolean; tool_count?: number; error?: string };
-    if (result?.ok) toast({ title: `Connected: ${result.tool_count} tools available` });
-    else toast({ title: "Saved, but test failed", description: result?.error, variant: "destructive" });
-    onSaved();
-  };
-
-  return (
-    <Dialog open onOpenChange={onClose}>
-      <DialogContent className="max-w-md bg-chat-panel border-chat-border text-chat-text">
-        <DialogHeader><DialogTitle className="text-sm">Add MCP server</DialogTitle></DialogHeader>
-        <div className="space-y-3">
-          <Field label="Name"><Input value={name} onChange={(e) => setName(e.target.value)} placeholder="My MCP" className="bg-chat-bg border-chat-border" /></Field>
-          <Field label="URL (https only)"><Input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://example.com/mcp" className="bg-chat-bg border-chat-border font-mono text-xs" /></Field>
-          <Field label="Bearer token (optional)"><Input type="password" value={token} onChange={(e) => setToken(e.target.value)} className="bg-chat-bg border-chat-border font-mono text-xs" /></Field>
-          <p className="text-[11px] text-zinc-500 leading-relaxed">
-            Connects to a remote MCP server over Streamable HTTP. Tools become available to the agent on your next message.
-          </p>
-        </div>
-        <div className="flex justify-end gap-2 mt-4">
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button disabled={saving} onClick={save} className="bg-chat-accent text-black hover:bg-[#ff7a55]">
-            {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : "Save & test"}
-          </Button>
-        </div>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function StatusPill({ status }: { status: string }) {
-  const map: Record<string, { c: string; i: unknown; l: string }> = {
-    ready: { c: "text-green-400 bg-green-500/10 border-green-500/30", i: <CheckCircle2 className="w-3 h-3" />, l: "Ready" },
-    error: { c: "text-red-400 bg-red-500/10 border-red-500/30", i: <XCircle className="w-3 h-3" />, l: "Error" },
-    unknown: { c: "text-zinc-500 bg-chat-border border-chat-border", i: null, l: "Untested" },
-  };
-  const v = map[status] ?? map.unknown;
-  return (
-    <span className={cn("inline-flex items-center gap-1 text-[10px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded border", v.c)}>
-      {v.i} {v.l}
-    </span>
-  );
-}
-
-/* ----------------------------- Marketplace ----------------------------- */
-
-function MarketPanel() {
-  return (
-    <div className="border border-dashed border-chat-border rounded-lg p-12 text-center">
-      <Store className="w-8 h-8 mx-auto text-zinc-600 mb-3" />
-      <h3 className="text-sm font-medium mb-1">Marketplace coming soon</h3>
-      <p className="text-xs text-zinc-500 max-w-sm mx-auto leading-relaxed">
-        Curated, one-click installable skills, MCP servers, and plugins from the xsimon community.
-        For now, install starter skills from the Skills tab.
-      </p>
-    </div>
-  );
-}
-
-/* ----------------------------- Bits ----------------------------- */
-
-function SectionHeader({ title, sub, children }: unknown) {
-  return (
-    <div className="flex items-center justify-between mb-4">
-      <div>
-        <h2 className="text-sm font-semibold">{title}</h2>
-        {sub && <p className="text-[11px] font-mono uppercase tracking-wider text-zinc-500 mt-0.5">{sub}</p>}
-      </div>
-      {children}
-    </div>
-  );
-}
-function Field({ label, children }: unknown) {
-  return (
-    <label className="block">
-      <div className="text-[11px] font-mono uppercase tracking-wider text-zinc-500 mb-1.5">{label}</div>
-      {children}
-    </label>
-  );
-}
-function Loader() { return <div className="py-8 flex justify-center text-zinc-600"><Loader2 className="w-4 h-4 animate-spin" /></div>; }
-function Empty({ text }: { text: string }) {
-  return <div className="border border-dashed border-chat-border rounded-lg p-8 text-center text-xs text-zinc-500">{text}</div>;
 }

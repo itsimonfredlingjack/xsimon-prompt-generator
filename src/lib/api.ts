@@ -8,7 +8,7 @@ export function apiBaseUrl(): string {
   const base =
     import.meta.env.VITE_API_URL ??
     import.meta.env.VITE_FUNCTIONS_URL?.replace(/\/functions\/v1\/?$/, "") ??
-    "http://127.0.0.1:54321";
+    "http://127.0.0.1:54322";
   return base.replace(/\/$/, "");
 }
 

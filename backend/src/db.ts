@@ -1,5 +1,5 @@
 /**
- * SQLite persistence for xsimon Agent (Ubuntu backend).
+ * SQLite persistence for xsimon Prompt Generator (Ubuntu backend).
  * WAL mode, foreign keys, versioned migrations.
  */
 

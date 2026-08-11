@@ -1,5 +1,5 @@
 /**
- * Start the local xsimon backend (Deno + SQLite).
+ * Start the local xsimon Prompt Generator backend (Deno + SQLite).
  * Replaces the multi-process Supabase functions proxy.
  */
 import { spawn } from "node:child_process";
@@ -13,7 +13,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, "..");
 const backendDir = join(root, "backend");
 const envFile = join(backendDir, ".env.local");
-const PORT = Number(process.env.PORT || 54321);
+const PORT = Number(process.env.PORT || 54322);
 
 function resolveDeno() {
   const home = process.env.HOME ?? homedir();
@@ -70,7 +70,7 @@ if (existsSync(envFile)) {
   }
 }
 
-console.log(`Starting xsimon backend with ${denoBin}...`);
+console.log(`Starting xsimon-prompt-generator backend with ${denoBin}...`);
 const child = spawn(denoBin, args, {
   cwd: backendDir,
   env: { ...process.env, PORT: String(PORT) },

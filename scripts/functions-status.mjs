@@ -1,6 +1,6 @@
 import { request as httpRequest } from "node:http";
 
-const PROXY = "http://127.0.0.1:54321/functions/v1/chat";
+const PROXY = "http://127.0.0.1:54322/functions/v1/chat";
 
 function probe(url) {
   return new Promise((resolve) => {
@@ -28,7 +28,7 @@ function probe(url) {
 
 const ok = await probe(PROXY);
 if (ok) {
-  console.log("Local functions: running at http://127.0.0.1:54321/functions/v1");
+  console.log("Local functions: running at http://127.0.0.1:54322/functions/v1");
   process.exit(0);
 }
 console.log("Local functions: not running. Start with: npm run functions:serve");

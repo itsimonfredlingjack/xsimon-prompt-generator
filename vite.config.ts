@@ -3,13 +3,13 @@ import react from "@vitejs/plugin-react-swc";
 import path from "path";
 
 // Tuned for Tauri v2 desktop:
-//  - strictPort + fixed 8080 must match `devUrl` in src-tauri/tauri.conf.json
+//  - strictPort + fixed 8081 must match `devUrl` in src-tauri/tauri.conf.json
 //  - clearScreen:false keeps the Rust/Tauri logs visible during `tauri dev`
 //  - watch.ignored stops frontend HMR from firing when you edit Rust files
 export default defineConfig({
   server: {
     host: "::",
-    port: 8080,
+    port: 8081,
     strictPort: true,
     hmr: {
       overlay: false,

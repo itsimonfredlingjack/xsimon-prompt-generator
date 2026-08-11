@@ -1,7 +1,7 @@
 [package]
-name = "xsimon-agent"
+name = "xsimon-prompt-generator"
 version = "0.1.0"
-description = "xsimon Agent — local code-first AI desktop app"
+description = "xsimon Prompt Generator — local prompt drafting desktop app"
 authors = ["xsimon"]
 edition = "2021"
 rust-version = "1.77.2"
@@ -9,7 +9,7 @@ rust-version = "1.77.2"
 # The library is what mobile targets link against; keep it even on desktop so
 # the project stays portable and `tauri dev`/`tauri build` resolve one entry.
 [lib]
-name = "xsimon_agent_lib"
+name = "xsimon_prompt_generator_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
@@ -31,3 +31,9 @@ codegen-units = 1
 lto = true
 opt-level = "s"
 strip = true
+
+# `cargo test --release` cannot use panic = "abort" (test harness needs unwind).
+# Use: cargo test --profile releasetest
+[profile.releasetest]
+inherits = "release"
+panic = "unwind"

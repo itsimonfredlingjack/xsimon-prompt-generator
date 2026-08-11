@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    xsimon_agent_lib::run()
+    xsimon_prompt_generator_lib::run()
 }

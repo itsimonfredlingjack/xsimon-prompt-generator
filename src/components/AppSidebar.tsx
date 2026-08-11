@@ -1,15 +1,7 @@
 import {
-  LayoutDashboard,
-  Plus,
-  Bug,
-  BarChart3,
   Settings,
   LogOut,
   MessageSquare,
-  Brain,
-  FolderOpen,
-  Network,
-  ShieldAlert,
 } from "lucide-react";
 import { StackedLogo } from "./StackedLogo";
 import { Link, useLocation } from "react-router-dom";
@@ -19,20 +11,11 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 
 export const agentNavItems = [
-  { icon: MessageSquare, label: "Chat", path: "/" },
-  { icon: Brain, label: "Memory", path: "/memory" },
-  { icon: FolderOpen, label: "Watchers", path: "/watchers" },
-  { icon: Network, label: "APIs", path: "/apis" },
-  { icon: ShieldAlert, label: "Audit", path: "/audit" },
-];
-
-export const triageNavItems = [
-  { icon: LayoutDashboard, label: "Dashboard", path: "/dashboard" },
-  { icon: Plus, label: "Report Bug", path: "/bugs/new" },
-  { icon: Bug, label: "All Bugs", path: "/bugs" },
-  { icon: BarChart3, label: "Analytics", path: "/analytics" },
+  { icon: MessageSquare, label: "Builder", path: "/" },
   { icon: Settings, label: "Settings", path: "/settings" },
 ];
+
+export const triageNavItems: typeof agentNavItems = [];
 
 function NavLink({
   item,
@@ -46,9 +29,9 @@ function NavLink({
   const location = useLocation();
   const isActive =
     item.path === "/"
-      ? location.pathname === "/" || location.pathname.startsWith("/c/")
+      ? location.pathname === "/"
       : location.pathname === item.path ||
-        (item.path !== "/" && location.pathname.startsWith(item.path));
+        location.pathname.startsWith(`${item.path}/`);
 
   return (
     <Link
@@ -80,7 +63,7 @@ export function SidebarContent({ collapsed = false, onNavigate }: { collapsed?: 
         <StackedLogo size={16} color="currentColor" />
         {!collapsed && (
           <span className="font-bold uppercase tracking-[0.08em] text-[14px] text-sidebar-accent-foreground">
-            xsimon
+            xsimon Prompt Generator
           </span>
         )}
       </div>
@@ -88,22 +71,11 @@ export function SidebarContent({ collapsed = false, onNavigate }: { collapsed?: 
       <nav className="flex-1 py-1.5 px-1.5 space-y-3 overflow-y-auto">
         {!collapsed && (
           <div className="px-2 text-[10px] font-semibold uppercase tracking-wider text-sidebar-foreground/50">
-            Agent
+            Workspace
           </div>
         )}
         <div className="space-y-px">
           {agentNavItems.map((item) => (
-            <NavLink key={item.path} item={item} collapsed={collapsed} onNavigate={onNavigate} />
-          ))}
-        </div>
-
-        {!collapsed && (
-          <div className="px-2 pt-2 text-[10px] font-semibold uppercase tracking-wider text-sidebar-foreground/50">
-            Triage
-          </div>
-        )}
-        <div className="space-y-px">
-          {triageNavItems.map((item) => (
             <NavLink key={item.path} item={item} collapsed={collapsed} onNavigate={onNavigate} />
           ))}
         </div>

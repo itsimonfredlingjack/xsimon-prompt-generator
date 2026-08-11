@@ -1,4 +1,4 @@
-/** XDG-style paths for the local xsimon Agent backend. */
+/** XDG-style paths for the local xsimon Prompt Generator backend. */
 
 import { join } from "node:path";
 import { homedir } from "node:os";
@@ -15,18 +15,23 @@ export function xdgStateHome(): string {
   return Deno.env.get("XDG_STATE_HOME") ?? join(homedir(), ".local", "state");
 }
 
-/** Device credential file (Ubuntu backend + Fedora desktop share the same relative path). */
+/**
+ * Device credential file (Ubuntu backend + Fedora desktop share the same relative path).
+ * Own directory — not shared with xsimon-agent — so both apps can coexist.
+ * Override with XSIMON_DEVICE_TOKEN_FILE if needed; avoid exporting it globally when
+ * both apps run on the same machine.
+ */
 export function deviceTokenPath(): string {
   const override = Deno.env.get("XSIMON_DEVICE_TOKEN_FILE");
   if (override) return override;
-  return join(xdgConfigHome(), "xsimon-agent", "device-token");
+  return join(xdgConfigHome(), "xsimon-prompt-generator", "device-token");
 }
 
-/** Durable SQLite database directory. */
+/** Durable SQLite database directory (isolated from xsimon-agent). */
 export function databaseDir(): string {
   const override = Deno.env.get("XSIMON_DATA_DIR");
   if (override) return override;
-  return join(xdgDataHome(), "xsimon-agent");
+  return join(xdgDataHome(), "xsimon-prompt-generator");
 }
 
 export function databasePath(): string {

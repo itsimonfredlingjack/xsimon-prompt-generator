@@ -258,7 +258,7 @@ export default function Chat() {
             <div className="w-6 h-6 bg-chat-accent rounded-sm flex items-center justify-center">
               <span className="text-[10px] font-bold text-black">XS</span>
             </div>
-            <span className="text-sm font-semibold tracking-tight">xsimon Agent</span>
+            <span className="text-sm font-semibold tracking-tight">xsimon Prompt Generator</span>
           </div>
           <button
             onClick={handleNewThread}
@@ -378,7 +378,7 @@ export default function Chat() {
           <div className="flex items-center gap-3 min-w-0">
             <span className="text-sm font-medium truncate">{currentThread?.title || "New chat"}</span>
             <span className="text-[10px] px-1.5 py-0.5 bg-chat-border border border-white/10 rounded text-zinc-500 uppercase font-mono shrink-0">
-              {import.meta.env.VITE_LM_STUDIO_MODEL || "LM Studio"}
+              {import.meta.env.VITE_LLAMA_SERVER_MODEL || "llama.cpp"}
             </span>
           </div>
           <div className="flex items-center gap-4 shrink-0">
@@ -505,7 +505,7 @@ export default function Chat() {
                     handleSubmit();
                   }
                 }}
-                placeholder={voice.state === "recording" ? "" : "Ask xsimon to build, fix, or search…"}
+                placeholder={voice.state === "recording" ? "" : "Paste raw notes to shape into a prompt…"}
                 rows={1}
                 disabled={voice.state === "recording"}
                 className="w-full bg-chat-panel border border-chat-border rounded-2xl py-4 pl-20 pr-14 focus:outline-none focus:border-chat-accent/50 focus:ring-1 focus:ring-chat-accent/20 transition-all resize-none text-[15px] leading-relaxed max-h-48 disabled:opacity-80"
@@ -555,10 +555,10 @@ function EmptyState({ onPick }: { onPick: (p: string) => void }) {
       <div className="w-12 h-12 bg-chat-accent rounded-md flex items-center justify-center mb-5">
         <span className="text-base font-bold text-black">XS</span>
       </div>
-      <h1 className="text-2xl font-semibold tracking-tight mb-2">xsimon Agent</h1>
+      <h1 className="text-2xl font-semibold tracking-tight mb-2">xsimon Prompt Generator</h1>
       <p className="text-sm text-zinc-500 max-w-md mb-10 leading-relaxed">
-        Local code-first AI agent on LM Studio (Gemma 4 12B) with a 36-tool MCP server. Precise, recoverable,
-        and built for long-running tasks.
+        Local prompt drafting on Gemma via llama.cpp. Structure raw notes into
+        role, context, instructions, examples, and output format — with suggestions you approve.
       </p>
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 w-full max-w-2xl">
         {STARTERS.map((s) => (

@@ -11,7 +11,7 @@ import { authenticateRequest, unauthorizedResponse } from "../auth.ts";
 import { corsHeaders, corsHeadersFor, jsonResponse } from "../cors.ts";
 import { getDb, newId, nowIso } from "../db.ts";
 import { LOCAL_USER_ID } from "../paths.ts";
-import { createLmStudioProvider } from "../lib/ai-gateway.ts";
+import { ensureLlamaRuntime } from "../lib/ai-gateway.ts";
 import { loadMcpTools, type McpServerConfig } from "../lib/mcp.ts";
 import { classifyToolCall, commandSignature } from "../lib/danger.ts";
 import { fcSearch, fcScrape } from "../lib/firecrawl.ts";
@@ -23,11 +23,11 @@ import {
 function functionsBaseUrl(): string {
   const explicit = Deno.env.get("FUNCTIONS_BASE_URL");
   if (explicit) return explicit.replace(/\/$/, "");
-  const port = Deno.env.get("PORT") ?? "54321";
+  const port = Deno.env.get("PORT") ?? "54322";
   return `http://127.0.0.1:${port}/functions/v1`;
 }
 
-const SYSTEM = `You are xsimon Agent — a precise, recoverable code-first AI agent powered by local LM Studio (Gemma 4 12B) + the Gemma Toolbelt (a 36-tool MCP server for orchestration, project intelligence, and Obsidian work).
+const SYSTEM = `You are xsimon Prompt Generator — a precise local assistant that turns raw notes into structured prompts, powered by Gemma via llama.cpp (llama-server) with optional MCP tools.
 
 Tone: technical, exact, operator-grade. Never chatty. Use markdown freely. Use fenced code blocks with language hints for any code. When proposing file edits, format them as a unified diff in a \`diff\` code block with the file path on the line above.
 
@@ -123,22 +123,8 @@ export async function handleChat(req: Request): Promise<Response> {
       }
     }
 
-    const lmStudioBase = Deno.env.get("LM_STUDIO_BASE_URL");
-    if (!lmStudioBase) {
-      return jsonResponse(
-        {
-          error:
-            "LM_STUDIO_BASE_URL is required. Configure backend/.env.local with Gemma/llama-server URL.",
-        },
-        500,
-      );
-    }
-    const lmStudioModelId = Deno.env.get("LM_STUDIO_MODEL");
-    if (!lmStudioModelId) {
-      return jsonResponse({ error: "LM_STUDIO_MODEL is required in backend/.env.local" }, 500);
-    }
-    const lmStudio = createLmStudioProvider(lmStudioBase);
-    const model = () => lmStudio(lmStudioModelId);
+    const rt = await ensureLlamaRuntime();
+    const model = () => rt.chatModel();
 
     const memoryRows = db
       .prepare(

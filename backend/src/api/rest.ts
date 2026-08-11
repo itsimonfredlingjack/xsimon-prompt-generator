@@ -468,6 +468,84 @@ const TABLES: Record<string, TableConfig> = {
     sortable: ["created_at", "updated_at", "name"],
     writable: ["name", "description", "created_by", "created_at", "updated_at"],
   },
+  prompts: {
+    table: "prompts",
+    userScoped: true,
+    jsonCols: ["tags"],
+    orderDefault: { col: "updated_at", dir: "DESC" },
+    readable: [
+      "id",
+      "user_id",
+      "title",
+      "status",
+      "current_version_id",
+      "tags",
+      "created_at",
+      "updated_at",
+    ],
+    filterable: ["id", "user_id", "title", "status", "current_version_id"],
+    sortable: ["created_at", "updated_at", "title", "status"],
+    writable: ["title", "status", "current_version_id", "tags", "created_at", "updated_at"],
+  },
+  prompt_versions: {
+    table: "prompt_versions",
+    userScoped: true,
+    jsonCols: ["sections", "metadata"],
+    orderDefault: { col: "version_number", dir: "DESC" },
+    readable: [
+      "id",
+      "prompt_id",
+      "user_id",
+      "version_number",
+      "raw_input",
+      "built_prompt",
+      "sections",
+      "metadata",
+      "created_at",
+    ],
+    filterable: ["id", "prompt_id", "user_id", "version_number"],
+    sortable: ["created_at", "version_number"],
+    writable: [
+      "prompt_id",
+      "version_number",
+      "raw_input",
+      "built_prompt",
+      "sections",
+      "metadata",
+      "created_at",
+    ],
+  },
+  prompt_techniques: {
+    table: "prompt_techniques",
+    jsonCols: ["examples", "tags"],
+    boolCols: ["enabled"],
+    orderDefault: { col: "term", dir: "ASC" },
+    readable: [
+      "id",
+      "slug",
+      "domain",
+      "term",
+      "definition",
+      "examples",
+      "tags",
+      "enabled",
+      "created_at",
+      "updated_at",
+    ],
+    filterable: ["id", "slug", "domain", "term", "enabled"],
+    sortable: ["term", "domain", "created_at", "updated_at"],
+    writable: [
+      "slug",
+      "domain",
+      "term",
+      "definition",
+      "examples",
+      "tags",
+      "enabled",
+      "created_at",
+      "updated_at",
+    ],
+  },
 };
 
 function encodeValue(key: string, value: unknown, cfg: TableConfig): unknown {
@@ -758,6 +836,20 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
       data.updated_at = data.updated_at ?? now;
       data.title = data.title ?? "New chat";
       data.model = data.model ?? "local";
+    }
+    if (tableName === "prompts") {
+      data.created_at = data.created_at ?? now;
+      data.updated_at = data.updated_at ?? now;
+      data.title = data.title ?? "Untitled prompt";
+      data.status = data.status ?? "draft";
+      if (data.tags == null) data.tags = [];
+    }
+    if (tableName === "prompt_versions") {
+      data.created_at = data.created_at ?? now;
+      if (data.raw_input == null) data.raw_input = "";
+      if (data.built_prompt == null) data.built_prompt = "";
+      if (data.sections == null) data.sections = {};
+      if (data.metadata == null) data.metadata = {};
     }
     if (tableName === "bugs" && !data.tracking_id) {
       data.tracking_id = `BUG-${Date.now().toString(36).toUpperCase()}`;

@@ -41,7 +41,9 @@ fn device_token_path() -> PathBuf {
             return PathBuf::from(p);
         }
     }
-    xdg_config_home().join("xsimon-agent").join("device-token")
+    xdg_config_home()
+        .join("xsimon-prompt-generator")
+        .join("device-token")
 }
 
 fn read_device_token() -> Result<String, String> {
@@ -63,7 +65,7 @@ fn backend_base_url() -> String {
     std::env::var("XSIMON_BACKEND_URL")
         .ok()
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "http://127.0.0.1:54321".to_string())
+        .unwrap_or_else(|| "http://127.0.0.1:54322".to_string())
         .trim_end_matches('/')
         .to_string()
 }

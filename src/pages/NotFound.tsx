@@ -15,7 +15,7 @@ const NotFound = () => {
         <h1 className="text-3xl font-semibold tracking-tight">Route not found</h1>
         <p className="text-sm text-zinc-500 font-mono">{location.pathname}</p>
         <Link to="/" className="inline-block text-sm text-chat-accent hover:underline">
-          → Back to xsimon Agent
+          → Back to xsimon Prompt Generator
         </Link>
       </div>
     </main>

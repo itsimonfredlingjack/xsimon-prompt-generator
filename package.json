@@ -1,5 +1,5 @@
 {
-  "name": "vite_react_shadcn_ts",
+  "name": "xsimon-prompt-generator",
   "private": true,
   "version": "0.0.0",
   "type": "module",
@@ -12,17 +12,18 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "tauri": "tauri",
-    "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build",
+    "tauri:dev": "bash scripts/tauri-dev.sh",
+    "tauri:build": "bash scripts/tauri-build.sh",
     "tauri:icon": "tauri icon src-tauri/app-icon.png",
+    "fedora:setup": "bash scripts/fedora-setup.sh",
     "functions:serve": "node scripts/backend-dev-server.mjs",
     "functions:stop": "node scripts/functions-stop.mjs",
     "functions:status": "node scripts/functions-status.mjs",
     "functions:serve:docker": "echo 'Supabase docker functions removed. Use npm run backend:serve'",
-    "lm:server": "node scripts/lm-studio-server.mjs",
     "dev:stack": "npx concurrently -n fn,vite -c blue,green \"npm run functions:serve\" \"npm run dev\"",
     "backend:serve": "node scripts/backend-dev-server.mjs",
-    "backend:test": "cd backend && deno task test"
+    "backend:test": "cd backend && deno task test",
+    "llama:server": "node scripts/llama-server.mjs"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "^2.0.50",
